@@ -22,9 +22,111 @@ function appToast(msg, type, ms){
   wrap.appendChild(t); requestAnimationFrame(()=>t.classList.add('show'));
   setTimeout(()=>{ t.classList.remove('show'); setTimeout(()=>t.remove(),220); }, ms||(type==='err'?5200:3600));
 }
-function appConfirm(msg, opts){ return Promise.resolve(window.confirm(((opts&&opts.title)?opts.title+'\n\n':'')+msg)); }
-function uiConfirm(title, msg){ return Promise.resolve(window.confirm(title+'\n\n'+msg)); }
-function uiAlert(title, msg){ window.alert(title+'\n\n'+msg); return Promise.resolve(); }
+/* One in-app dialog for every confirmation, alert and prompt. The browser's
+ * native confirm() blocks the whole page, cannot be styled, and looks nothing
+ * like the panel. This keeps the same promise-based call sites but gives them
+ * the panel's own frame, keyboard handling and focus return. */
+let _appDialogResolve=null, _appDialogLastFocus=null;
+function _appDialogKey(e){
+  const overlay=$('app-dialog');
+  if(!overlay||!overlay.classList.contains('open')) return;
+  if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); _appDialogClose(false); return; }
+  if(e.key==='Enter' && !e.isComposing && document.activeElement!==$('app-dialog-input')){
+    e.preventDefault(); _appDialogClose(true); return;
+  }
+  if(e.key==='Tab'){
+    const focusables=Array.from(overlay.querySelectorAll('button:not([disabled]), input:not([disabled])'))
+      .filter(el=>!el.hidden&&el.getClientRects().length);
+    if(!focusables.length) return;
+    const first=focusables[0], last=focusables[focusables.length-1];
+    if(e.shiftKey&&document.activeElement===first){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
+  }
+}
+function _appDialogClose(value){
+  const overlay=$('app-dialog');
+  if(!overlay||!overlay.classList.contains('open')) return;
+  overlay.classList.remove('open');
+  overlay.setAttribute('aria-hidden','true');
+  document.body.classList.remove('app-dialog-open');
+  document.removeEventListener('keydown',_appDialogKey,true);
+  const resolve=_appDialogResolve; _appDialogResolve=null;
+  if(resolve) resolve(value);
+  if(_appDialogLastFocus&&_appDialogLastFocus.focus){
+    try{ _appDialogLastFocus.focus(); }catch(e){}
+  }
+  _appDialogLastFocus=null;
+}
+function _appDialogOpen(opts){
+  opts=opts||{};
+  return new Promise(resolve=>{
+    if(_appDialogResolve) _appDialogClose(false);
+    _appDialogResolve=resolve; _appDialogLastFocus=document.activeElement;
+    let overlay=$('app-dialog');
+    if(!overlay){
+      overlay=document.createElement('div');
+      overlay.id='app-dialog';
+      overlay.className='app-modal-overlay app-dialog-overlay';
+      overlay.setAttribute('aria-hidden','true');
+      overlay.innerHTML=`<div class="app-modal app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-msg">
+        <div class="app-dialog-mark" aria-hidden="true"><svg class="ic"><use href="#ic-triangle-alert"/></svg></div>
+        <div class="app-dialog-copy">
+          <div class="app-modal-title" id="app-dialog-title"></div>
+          <div class="app-modal-msg" id="app-dialog-msg"></div>
+          <div class="app-dialog-input-wrap" id="app-dialog-input-wrap" hidden>
+            <input class="field-input app-dialog-input" id="app-dialog-input" type="text" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="app-modal-btns">
+          <button class="app-modal-btn app-dialog-cancel" id="app-dialog-cancel" type="button">Cancel</button>
+          <button class="app-modal-btn primary app-dialog-ok" id="app-dialog-ok" type="button">Confirm</button>
+        </div>
+      </div>`;
+      document.body.appendChild(overlay);
+      overlay.addEventListener('click',e=>{ if(e.target===overlay) _appDialogClose(false); });
+      $('app-dialog-cancel').addEventListener('click',()=>_appDialogClose(false));
+      $('app-dialog-ok').addEventListener('click',()=>_appDialogClose(true));
+      $('app-dialog-input').addEventListener('keydown',e=>{
+        if(e.key==='Enter'){ e.preventDefault(); _appDialogClose(true); }
+      });
+    }
+    $('app-dialog-title').textContent=opts.title||'Confirm';
+    $('app-dialog-msg').textContent=opts.msg||'';
+    const wrap=$('app-dialog-input-wrap'), input=$('app-dialog-input');
+    wrap.hidden=!opts.input;
+    input.value=opts.input?(opts.value||''):'';
+    const cancel=$('app-dialog-cancel');
+    cancel.hidden=!!opts.alert;
+    cancel.textContent=opts.cancelText||'Cancel';
+    const ok=$('app-dialog-ok');
+    ok.textContent=opts.okText||(opts.alert?'OK':'Confirm');
+    ok.classList.toggle('danger',!!opts.danger);
+    ok.classList.toggle('primary',!opts.danger);
+    overlay.classList.toggle('is-danger',!!opts.danger);
+    overlay.classList.add('open');
+    overlay.setAttribute('aria-hidden','false');
+    document.body.classList.add('app-dialog-open');
+    document.addEventListener('keydown',_appDialogKey,true);
+    setTimeout(()=>{ if(opts.input){ input.focus(); input.select(); } else ok.focus(); },0);
+  });
+}
+function appConfirm(msg, opts){
+  opts=opts||{};
+  return _appDialogOpen({title:opts.title||'Confirm',msg,okText:opts.okText||'Confirm',
+    cancelText:opts.cancelText||'Cancel',danger:!!opts.danger});
+}
+function uiConfirm(title, msg, opts){
+  opts=opts||{};
+  return _appDialogOpen({title,msg,okText:opts.okText||'Confirm',
+    cancelText:opts.cancelText||'Cancel',danger:opts.danger!==false});
+}
+function uiAlert(title, msg){
+  return _appDialogOpen({title,msg,okText:'OK',alert:true}).then(()=>undefined);
+}
+function uiPrompt(title, msg, value){
+  return _appDialogOpen({title,msg,okText:'Save',input:true,value:value||''})
+    .then(ok=>ok?String(($('app-dialog-input')||{}).value||''):null);
+}
 function copyVal(val,label){
   const text=String(val==null?'':val).trim(); if(!text) return;
   label=label||'Value';
@@ -418,7 +520,13 @@ function renderServerRail(d){
   if(d) _srvRailInfo=d;
   const isAdmin=!!_srvRailInfo.is_admin;
   const localName=(_srvRailInfo.local&&_srvRailInfo.local.name)||'This server';
+  const railWrap=$('srv-rail');
   const sub=$('srv-rail-sub');
+  /* A lone "This server" chip is a header for a list with one item. Hide the
+     whole rail until there is another panel to switch to; Config still has the
+     add form for admins. */
+  if(railWrap) railWrap.hidden=!_srvList.length;
+  if(!_srvList.length){ rail.innerHTML=''; return; }
   if(sub) sub.textContent=isAdmin
     ? 'This panel, plus every server that allowed it. Arrows set the order.'
     : 'This panel, plus every server an admin listed for you.';
@@ -443,11 +551,6 @@ function renderServerRail(d){
           <span class="srv-chip-sub">${down?'Down':esc(s.remote_hostname||s.host)+(s.version_mismatch?' · version differs':'')}</span></span>
       </button>${actions}</div>`);
   });
-  if(!_srvList.length){
-    chips.push(`<span class="srv-rail-hint">${window.MGMT_PERMS&&MGMT_PERMS.role==='admin'
-      ? 'Add another panel in Config, Server Configuration.'
-      : 'An admin can give you access to more servers.'}</span>`);
-  }
   rail.innerHTML=chips.join('');
 }
 function syncRemoteChrome(){
@@ -1589,10 +1692,11 @@ function mergeVersionWarningText(s){
   if(status!=='connected'&&status!=='allowed') return '';
   const local=String(s.local_version||'');
   const remote=String(s.remote_version||'');
-  if(!remote){
-    return 'The device is connected, but it did not report its Argus Management version. Update that panel and this one so the versions can be compared.';
-  }
-  if(remote===local) return '';
+  /* An empty remote_version means the other panel did not send one. That is
+     not a mismatch, and the old "update both panels" banner was alarmist and
+     often appeared for a healthy link whose status reply simply omitted it.
+     Compare only when both sides actually reported a version. */
+  if(!remote||!local||remote===local) return '';
   return `The device is connected, but the Argus Management versions do not match. The client is ${remote}; yours is ${local}. Please match them.`;
 }
 function mergeTargetText(s){
@@ -1667,13 +1771,13 @@ async function loadMergeRequests(){
         ? `<button class="save-btn merge-allow" onclick="decideMergeRequest('${escAttr(r.server_uid)}','allow')">Allow</button>
            <button class="db-action-btn merge-danger" onclick="decideMergeRequest('${escAttr(r.server_uid)}','deny')">Deny</button>`
         : allowed
-          ? `<button class="db-action-btn merge-danger" onclick="decideMergeRequest('${escAttr(r.server_uid)}','deny')">Revoke</button>`
+          ? `<span class="merge-locked" title="Only the managing panel can remove this link"><svg class="ic"><use href="#ic-lock-keyhole"/></svg>Managed</span>`
           : `<button class="save-btn merge-allow" onclick="decideMergeRequest('${escAttr(r.server_uid)}','allow')">Allow</button>`;
       return `<div class="merge-row">
         <div class="merge-row-main">
           <div class="merge-row-top"><b>${esc(r.hostname||r.host||r.server_uid)}</b>${mergeStatusChip(allowed?'connected':r.status)}</div>
           <div class="merge-row-sub">${esc(r.host||r.server_uid)}</div>
-          <div class="merge-row-sub">${allowed?'Allowed: '+esc(r.hostname||r.host||'that panel')+' may manage this server.':'Asked '+esc(String(r.requested_at||'').slice(0,19))}</div>${versionWarn}
+          <div class="merge-row-sub">${allowed?'Allowed: '+esc(r.hostname||r.host||'that panel')+' may manage this server. Only that panel can remove the link.':'Asked '+esc(String(r.requested_at||'').slice(0,19))}</div>${versionWarn}
         </div>
         <div class="merge-row-actions">${action}</div>
       </div>`;
@@ -1753,7 +1857,8 @@ async function retryLinkedServer(id){
 async function replaceLinkedServerKey(id){
   const hit=_linkedServers.find(s=>s.id===id)||{};
   const name=hit.name||hit.host||'this server';
-  const key=window.prompt('Paste the new private key for '+name+'. It replaces the stored key and contacts that panel again.','');
+  const key=await uiPrompt('Replace the private key',
+    'Paste the new private key for '+name+'. It replaces the stored key and contacts that panel again.','');
   if(key===null) return;
   if(!key.trim()){ appToast('No key entered','err'); return; }
   try{
@@ -1776,10 +1881,25 @@ async function removeLinkedServer(id){
   const name=hit.name||hit.host||'The linked server';
   if(!(await uiConfirm('Remove this server?',name+' will disappear from the Server page, and every staff rule for it is removed.'))) return;
   try{
-    const r=await api('/api/config/servers/'+encodeURIComponent(id),{method:'DELETE'});
-    const d=await r.json();
+    let r=await api('/api/config/servers/'+encodeURIComponent(id),{method:'DELETE'});
+    if(!r) return;
+    let d=await r.json();
+    if(!r.ok&&r.status===502&&d.can_force){
+      const go=await uiConfirm('Remove it locally?',
+        (d.error||'That panel did not confirm the removal.')+'\n\nIt may keep an old entry until it is online. Remove locally anyway?',
+        {okText:'Remove locally',danger:true});
+      if(!go) return;
+      r=await api('/api/config/servers/'+encodeURIComponent(id)+'?force=1',{method:'DELETE'});
+      if(!r) return;
+      d=await r.json();
+      if(!r.ok){ appToast(d.error||'Could not remove it','err'); return; }
+      appToast(d.warning||'Server removed locally','info',8000);
+      loadLinkedServers(); loadMergeRequests();
+      return;
+    }
     if(!r.ok){ appToast(d.error||'Could not remove it','err'); return; }
-    appToast('Server removed','ok'); loadLinkedServers(); loadMergeRequests();
+    appToast('Server removed and the other panel cleaned up','ok');
+    loadLinkedServers(); loadMergeRequests();
   }catch(e){ appToast('Request failed','err'); }
 }
 async function moveLinkedServer(id,delta){
@@ -1793,14 +1913,15 @@ async function moveLinkedServer(id,delta){
   }catch(e){ appToast('Request failed','err'); }
 }
 async function decideMergeRequest(uid,action){
-  const verb=action==='allow'?'Allow this server?':'Deny or revoke this server?';
-  if(!(await uiConfirm(verb,'The other panel will see the change the next time it checks in.'))) return;
+  const allow=action==='allow';
+  const verb=allow?'Allow this server?':'Deny this request?';
+  if(!(await uiConfirm(verb,'The other panel will see the change the next time it checks in.',{danger:!allow}))) return;
   try{
     const r=await api('/api/config/servers/requests/'+encodeURIComponent(uid),{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
     const d=await r.json();
     if(!r.ok){ appToast(d.error||'Could not save that decision','err'); return; }
-    appToast(action==='allow'?'Server allowed':'Access withdrawn','ok');
+    appToast(allow?'Server allowed':'Access denied','ok');
     loadMergeRequests();
   }catch(e){ appToast('Request failed','err'); }
 }
@@ -1833,7 +1954,7 @@ async function toggleSsh(){
   try{
     const r=await api('/api/system/ssh-toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enable})});
     const d=await r.json();
-    if(!r.ok||d.error){ if(fb) fb.textContent=''; await uiAlert('Failed',esc(d.error||'Toggle failed.')); }
+    if(!r.ok||d.error){ if(fb) fb.textContent=''; await uiAlert('Failed',d.error||'Toggle failed.'); }
     else{ appToast('SSH is now '+(d.active?'ON':'OFF'),'ok'); if(fb) fb.textContent=''; }
   }catch(e){ if(fb) fb.textContent=''; await uiAlert('Failed','Network error.'); }
   loadSshStatus();
@@ -2400,64 +2521,117 @@ function pxSyncHsts(){
   if(!hsts.checked) sub.checked=false;
 }
 
+function pxLocationTarget(values){
+  const v=values||{};
+  const scheme=String(v.forward_scheme||'http').toUpperCase();
+  const host=String(v.forward_host||'').trim();
+  const port=String(v.forward_port||'').trim();
+  if(!host) return 'Choose a destination';
+  return scheme.toLowerCase()+'://'+host+(port?':'+port:'');
+}
+function pxSyncLocation(row){
+  if(!row) return;
+  const get=f=>row.querySelector(`[data-loc="${f}"]`);
+  const path=(get('path')?.value||'').trim();
+  const host=(get('forward_host')?.value||'').trim();
+  const port=(get('forward_port')?.value||'').trim();
+  const scheme=(get('forward_scheme')?.value||'http');
+  const pathView=row.querySelector('[data-loc-preview="path"]');
+  const targetView=row.querySelector('[data-loc-preview="target"]');
+  const schemeView=row.querySelector('[data-loc-preview="scheme"]');
+  if(pathView) pathView.textContent=path||'/path';
+  if(targetView) targetView.textContent=host?pxLocationTarget({forward_scheme:scheme,forward_host:host,forward_port:port}):'Choose a destination';
+  if(schemeView) schemeView.textContent=String(scheme).toUpperCase();
+}
+function pxRenumberLocations(){
+  document.querySelectorAll('#px-locations [data-px-location]').forEach((row,i)=>{
+    const kicker=row.querySelector('[data-loc-preview="route"]');
+    if(kicker) kicker.textContent='Route '+String(i+1).padStart(2,'0');
+  });
+}
 function pxLocationHtml(values){
   const v=values||{};
   const id=++PX_LOC_SEQ;
-  const sw=(field,label,help,on)=>`
-        <label class="px-toggle-row">
-          <span class="grant-copy">
-            <span class="grant-label">${label}</span>
-            <span class="grant-help">${help}</span>
-          </span>
-          <span class="px-switch">
-            <input type="checkbox" data-loc="${field}"${on?' checked':''}>
-            <span class="px-switch-track"><span class="px-switch-knob"></span></span>
-          </span>
+  const toggle=(field,icon,label,help,on)=>`
+        <label class="px-location-toggle">
+          <input type="checkbox" data-loc="${field}"${on?' checked':''}>
+          <span class="px-location-toggle-icon"><svg class="ic"><use href="#${icon}"/></svg></span>
+          <span class="px-location-toggle-copy"><b>${label}</b><small>${help}</small></span>
+          <span class="px-location-toggle-check" aria-hidden="true"><svg class="ic"><use href="#ic-check"/></svg></span>
         </label>`;
   return `<div class="px-location" data-px-location="${id}">
     <div class="px-location-head">
-      <div class="px-location-title">Location</div>
-      <button class="db-action-btn" style="color:var(--danger);" onclick="removeProxyLocation(this)">Remove</button>
+      <div class="px-location-heading">
+        <span class="px-location-kicker"><svg class="ic"><use href="#ic-globe"/></svg><span data-loc-preview="route">Route ${String(id).padStart(2,'0')}</span></span>
+        <div class="px-location-flow" aria-live="polite">
+          <code class="px-location-path" data-loc-preview="path">${esc(v.path||'/path')}</code>
+          <span class="px-location-arrow" aria-hidden="true"><svg class="ic"><use href="#ic-arrow-left-right"/></svg></span>
+          <code class="px-location-target" data-loc-preview="target">${esc(pxLocationTarget(v))}</code>
+        </div>
+      </div>
+      <button class="px-location-remove" type="button" title="Remove this route" onclick="removeProxyLocation(this)">
+        <svg class="ic"><use href="#ic-trash-2"/></svg>Remove</button>
     </div>
-    <div class="px-row">
-      <div class="px-field px-field-grow">
-        <label class="field-label">Path</label>
-        <input class="field-input" data-loc="path" type="text" placeholder="/api"
-               spellcheck="false" autocomplete="off" value="${escAttr(v.path||'')}">
+    <div class="px-location-body">
+      <div class="px-location-step-card">
+        <span class="px-location-step">01</span>
+        <div class="px-location-step-copy">
+          <span class="px-location-step-label">Incoming path</span>
+          <div class="px-field px-field-grow">
+            <input class="field-input" data-loc="path" type="text" placeholder="/api"
+                   spellcheck="false" autocomplete="off" value="${escAttr(v.path||'')}" aria-label="Incoming path">
+          </div>
+        </div>
+      </div>
+      <div class="px-location-connector" aria-hidden="true"><span></span><svg class="ic"><use href="#ic-chevron-right"/></svg></div>
+      <div class="px-location-step-card">
+        <span class="px-location-step">02</span>
+        <div class="px-location-step-copy">
+          <span class="px-location-step-label">Destination <span class="px-location-scheme" data-loc-preview="scheme">${String(v.forward_scheme||'http').toUpperCase()}</span></span>
+          <div class="px-row">
+            <div class="px-field">
+              <select class="field-input" data-loc="forward_scheme" aria-label="Destination scheme">
+                <option value="http"${(v.forward_scheme||'http')==='http'?' selected':''}>HTTP</option>
+                <option value="https"${v.forward_scheme==='https'?' selected':''}>HTTPS</option>
+              </select>
+            </div>
+            <div class="px-field px-field-grow">
+              <input class="field-input" data-loc="forward_host" type="text" placeholder="127.0.0.1"
+                     spellcheck="false" autocomplete="off" value="${escAttr(v.forward_host||'')}" aria-label="Destination hostname or IP">
+            </div>
+            <div class="px-field px-field-port">
+              <input class="field-input" data-loc="forward_port" type="number" min="1" max="65535"
+                     placeholder="9000" inputmode="numeric" autocomplete="off" value="${escAttr(v.forward_port||'')}" aria-label="Destination port">
+            </div>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="px-row">
-      <div class="px-field">
-        <label class="field-label">Scheme</label>
-        <select class="field-input" data-loc="forward_scheme">
-          <option value="http"${(v.forward_scheme||'http')==='http'?' selected':''}>HTTP</option>
-          <option value="https"${v.forward_scheme==='https'?' selected':''}>HTTPS</option>
-        </select>
+    <div class="px-location-options">
+      <div class="px-location-options-head"><span>On this route</span><span class="px-location-options-hint">Only this path is affected</span></div>
+      <div class="px-location-toggle-grid">
+        ${toggle('cache_assets','ic-snowflake','Cache assets','Keep static files for 30 days',v.cache_assets)}
+        ${toggle('block_exploits','ic-shield-alert','Block exploits','Reject injection and traversal probes',v.block_exploits)}
+        ${toggle('websockets','ic-activity','Websockets','Pass live upgrades through',v.websockets!==false&&!!v.websockets)}
       </div>
-      <div class="px-field px-field-grow">
-        <label class="field-label">Hostname or IP</label>
-        <input class="field-input" data-loc="forward_host" type="text" placeholder="127.0.0.1"
-               spellcheck="false" autocomplete="off" value="${escAttr(v.forward_host||'')}">
-      </div>
-      <div class="px-field px-field-port">
-        <label class="field-label">Port</label>
-        <input class="field-input" data-loc="forward_port" type="number" min="1" max="65535"
-               placeholder="9000" inputmode="numeric" autocomplete="off" value="${escAttr(v.forward_port||'')}">
-      </div>
-    </div>
-    <div class="px-location-toggles">
-      ${sw('cache_assets','Cache assets','Browsers may keep static files from this path.',v.cache_assets)}
-      ${sw('block_exploits','Block common exploits','Reject the usual injection and traversal probes.',v.block_exploits)}
-      ${sw('websockets','Websockets support','Pass the upgrade through on this path.',v.websockets!==false&&!!v.websockets)}
     </div>
   </div>`;
 }
 function addProxyLocation(values){
   const wrap=$('px-locations'); if(!wrap) return;
   wrap.insertAdjacentHTML('beforeend', pxLocationHtml(values));
+  const row=wrap.lastElementChild;
+  row.querySelectorAll('[data-loc]').forEach(el=>{
+    el.addEventListener('input',()=>pxSyncLocation(row));
+    el.addEventListener('change',()=>pxSyncLocation(row));
+  });
+  pxSyncLocation(row);
+  pxRenumberLocations();
 }
 function removeProxyLocation(btn){
-  const row=btn.closest('[data-px-location]'); if(row) row.remove();
+  const row=btn.closest('[data-px-location]');
+  if(row) row.remove();
+  pxRenumberLocations();
 }
 function pxReadLocations(){
   return Array.from(document.querySelectorAll('#px-locations [data-px-location]')).map(row=>{
@@ -4770,7 +4944,7 @@ async function connectTelegram(){
 }
 
 async function disconnectTelegram(){
-  if(!confirm('Stop the bot from receiving anything?')) return;
+  if(!(await uiConfirm('Stop the bot?','The bot stops receiving anything until you connect it again.'))) return;
   const r=await api('/api/config/telegram/disconnect',{method:'POST'}); if(!r) return;
   const d=await r.json();
   const fb=$('tg-feedback'); fb.textContent=d.detail||''; fb.className='save-feedback '+(d.ok?'ok':'err');
@@ -4795,7 +4969,7 @@ async function allowTelegramId(){
 }
 
 async function revokeTelegramId(id){
-  if(!confirm('Remove '+id+' from the bot?')) return;
+  if(!(await uiConfirm('Remove this Telegram ID?',id+' will no longer be able to use the bot.'))) return;
   const r=await api('/api/config/telegram/revoke',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({telegram_id:id})});
   if(!r) return;
@@ -4805,7 +4979,7 @@ async function revokeTelegramId(id){
 }
 
 async function clearTelegramLog(){
-  if(!confirm('Clear the conversation log? Pending IDs disappear with it.')) return;
+  if(!(await uiConfirm('Clear the conversation log?','Every stored message goes, and pending IDs disappear with it.'))) return;
   const r=await api('/api/config/telegram/log/clear',{method:'POST'}); if(!r) return;
   loadTelegram();
 }

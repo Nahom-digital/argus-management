@@ -329,6 +329,8 @@ def test_denying_a_request_bumps_the_issuer_generation(client, monkeypatch):
     _as(client, "admin")
 
     async def fake_db_run(fn, *args, **kwargs):
+        if fn is panel.merge_servers.request_record:
+            return {"status": "pending"}
         if fn is panel.merge_servers.decide_request:
             return True
         if fn is panel._resolve_permissions:

@@ -137,6 +137,19 @@ def panel_version():
     return argus_version.version()
 
 
+def _reported_version(value, fallback=""):
+    """A peer's version, never replacing a known one with an empty string.
+
+    Older panels do not put a version in every response. Keeping the last
+    version they did report stops a status poll from wiping it and showing a
+    false "did not report its version" warning a second later.
+    """
+    remote = str(value or "").strip()[:64]
+    if remote:
+        return remote
+    return str(fallback or "").strip()[:64]
+
+
 def version_state(remote_version):
     """Compare a panel's reported version with this installation's version.
 
@@ -480,7 +493,9 @@ def record_request(server_uid, hostname, host, note="", remote_version="",
         # request metadata, so a mismatched caller cannot rewrite the record.
         cur.execute(
             """UPDATE merge_request
-               SET hostname=%s, host=%s, remote_version=%s, last_seen=now()
+               SET hostname=%s, host=%s,
+                   remote_version=COALESCE(NULLIF(%s, ''), remote_version),
+                   last_seen=now()
                WHERE server_uid=%s""",
             ((hostname or "")[:300], (host or "")[:300],
              (remote_version or "")[:64], server_uid))
@@ -1118,9 +1133,14 @@ def make_server_token(server, subject="server", role="admin", scopes=None,
     access.
     """
     ident = ensure_local_identity()
+    # A handshake is the bootstrapping call: the peer may have been reinstalled
+    # or its uid may have been rotated since this panel last saw it, so a stale
+    # audience here would make the repair handshake fail with the same 401 the
+    # status poll just got. The receiver only requires the audience to match on
+    # data calls; the handshake is bound by the issuer uid and the link key.
     claims = {
         "iss": ident["server_uid"],
-        "aud": server.get("server_uid") or "",
+        "aud": "" if purpose == "handshake" else (server.get("server_uid") or ""),
         "sub": subject or "server",
         "role": role or "staff",
         "scopes": list(scopes or []),
@@ -1136,6 +1156,30 @@ def make_server_token(server, subject="server", role="admin", scopes=None,
 def _needs_link_key(data):
     """True for the 401 that means the other side has not bound our key yet."""
     return isinstance(data, dict) and data.get("code") == "link_key_required"
+
+
+def _is_auth_error(data, err=""):
+    """True when a 401 is about the link, not about one missing scope.
+
+    A scope refusal is a normal answer for one action and must not paint the
+    whole server as Denied. A token, approval or key failure must.
+    """
+    if _needs_link_key(data):
+        return True
+    message = str((data or {}).get("error") or err or "").lower()
+    return any(part in message for part in (
+        "token", "not allowed", "has not requested", "already used",
+        "link key", "different key"))
+
+
+def _link_repair(server_id):
+    """One idempotent handshake repairs a stale uid or an unbound link key."""
+    try:
+        return handshake(server_id)
+    except Exception as e:
+        update_server(server_id, status="down",
+                      last_error=f"{type(e).__name__}: {e}"[:500])
+        return {"ok": False, "status": "down", "error": str(e)}
 
 
 def _open_request(url, token, method="GET", body=None, timeout=10,
@@ -1217,9 +1261,13 @@ def handshake(server_id, timeout=8):
     if code != 200 or not isinstance(data, dict):
         msg = (data or {}).get("error") or err or f"HTTP {code}"
         if code in (401, 403):
+            # The other side rejected the token itself. Say what the admin can
+            # do: this is a key/approval problem, not an outage.
+            hint = ("That panel did not accept this server's key. "
+                    "Paste its current private key with Key, then Retry.")
             update_server(server_id, status="denied", approved=False,
-                          last_error=str(msg)[:500])
-            return {"ok": False, "status": "denied", "error": msg}
+                          last_error=hint[:500])
+            return {"ok": False, "status": "denied", "error": hint}
         if code == 409:
             # This panel already has a different key bound for us. It is not a
             # network failure, so do not present it as one.
@@ -1230,7 +1278,8 @@ def handshake(server_id, timeout=8):
         return {"ok": False, "status": "down", "error": msg}
     status = data.get("status") or "pending"
     approved = status == "allowed"
-    remote_version = str(data.get("version") or "")[:64]
+    remote_version = _reported_version(data.get("version"),
+                                       server.get("remote_version"))
     update_server(
         server_id,
         server_uid=data.get("server_uid") or server.get("server_uid") or "",
@@ -1269,6 +1318,11 @@ def refresh_status(server_id, timeout=5, repaired=False):
     if not server or not server.get("server_uid"):
         return {"ok": False, "status": server.get("status") if server else "gone",
                 "error": "No handshake has completed yet."}
+    if str(server.get("status") or "") == "unlinking":
+        # The local admin is removing this link. Do not let the background
+        # sweep handshake and recreate the request on the other panel between
+        # the cleanup call and the local delete.
+        return {"ok": True, "status": "unlinking"}
     token = make_server_token(server, scopes=["status"], purpose="status",
                               bootstrap=True)
     code, data, err = http_call(server, "/api/merge/status", token,
@@ -1279,6 +1333,16 @@ def refresh_status(server_id, timeout=5, repaired=False):
     if code != 200 or not isinstance(data, dict):
         msg = (data or {}).get("error") or err or f"HTTP {code}"
         if code in (401, 403):
+            if not repaired:
+                # A 401 here does not always mean the other admin revoked us.
+                # It can be a stale uid, a rotated local key, or a link key the
+                # other side never bound. The handshake is the repair path and
+                # also returns the real pending/denied/allowed state, so try it
+                # once before writing "Denied" over a healthy link.
+                repaired_result = handshake(server_id, timeout=remaining())
+                if repaired_result.get("ok") or repaired_result.get("status") in (
+                        "pending", "denied", "down", "key_mismatch"):
+                    return repaired_result
             update_server(server_id, status="denied", approved=False,
                           last_error=str(msg)[:500])
             return {"ok": False, "status": "denied", "error": msg}
@@ -1293,7 +1357,8 @@ def refresh_status(server_id, timeout=5, repaired=False):
         return refresh_status(server_id, timeout=remaining(), repaired=True)
     status = data.get("status") or "pending"
     approved = status == "allowed"
-    remote_version = str(data.get("version") or "")[:64]
+    remote_version = _reported_version(data.get("version"),
+                                       server.get("remote_version"))
     fields = {"status": "connected" if approved else status,
               "approved": approved, "last_error": "",
               "remote_version": remote_version}
@@ -1307,6 +1372,48 @@ def refresh_status(server_id, timeout=5, repaired=False):
               "remote_version": remote_version}
     result.update(version_state(remote_version))
     return result
+
+
+def delete_request(server_uid):
+    """Remove one incoming link record after its manager unlinks.
+
+    Only the panel that owns that link can call this: the request is verified
+    with the key bound to that peer, not with this panel's bootstrap key.
+    """
+    conn = DB.get_connection()
+    try:
+        ensure_schema(conn)
+        cur = conn.cursor()
+        cur.execute("DELETE FROM merge_request WHERE server_uid=%s", (server_uid,))
+        removed = cur.rowcount > 0
+        conn.commit()
+        cur.close()
+        return removed
+    finally:
+        DB.release_connection(conn)
+
+
+def unlink_peer(server_id, timeout=4):
+    """Tell a managed panel to forget this link, best effort.
+
+    The manager deletes its own key locally anyway. This call is what stops the
+    managed side keeping an allowed row and a bound key for a panel that no
+    longer manages it, and what lets the manager add that panel again later.
+    """
+    server = get_server(server_id, include_key=True)
+    if not server:
+        return {"ok": True, "status": "gone"}
+    if not server.get("server_uid"):
+        return {"ok": True, "status": "not_linked"}
+    token = make_server_token(server, subject="server", role="admin",
+                              scopes=[], purpose="unlink")
+    code, data, err = http_call(server, "/api/merge/unlink", token,
+                                method="POST", body={}, timeout=timeout)
+    if code == 200:
+        return {"ok": True, "status": "removed"}
+    message = (data or {}).get("error") or err or f"HTTP {code}"
+    return {"ok": False, "status": "down" if code == 0 else "error",
+            "error": message}
 
 
 def prune_requests(uid_prefix=""):
@@ -1423,26 +1530,34 @@ def call_for_user(server, username, role, path, method="GET", body=None,
                               scopes=scopes, purpose="api")
     code, data, err = http_call(server, path, token, method=method, body=body,
                                 timeout=timeout)
-    if code == 401 and _needs_link_key(data):
-        # An allowed link from before per-peer keys. One handshake binds this
-        # panel's key on the other side and the call is retried once with a
-        # token signed by it.
-        handshake(server["id"])
+    if code == 401 and _is_auth_error(data, err):
+        # A stale uid or an unbound per-link key is repaired by the idempotent
+        # handshake. Retry once when that succeeds instead of turning one
+        # rejection into a permanent Denied badge.
+        repaired = _link_repair(server["id"])
+        if repaired.get("status") in ("pending", "denied"):
+            update_server(server["id"], status=repaired["status"], approved=False,
+                          last_error=str(repaired.get("error") or "")[:500])
+            return code, data, err
+        # The handshake may have replaced the stored uid or link key. Use the
+        # fresh row for the retry token or it would carry the same stale uid
+        # that just made the first call fail.
+        server = get_server(server["id"], include_key=True) or server
         token = make_server_token(server, subject=username, role=role,
                                   scopes=scopes, purpose="api")
         code, data, err = http_call(server, path, token, method=method,
                                     body=body, timeout=timeout)
     if code == 0:
         update_server(server["id"], status="down", last_error=err[:500])
-    elif code == 401:
+    elif code == 401 and _is_auth_error(data, err):
         # The key no longer matches, or the remote admin withdrew the approval.
         update_server(server["id"], status="denied", approved=False,
                       last_error=(err or "access denied")[:500])
     elif code == 200:
         update_server(server["id"], status="connected", approved=True,
                       last_error="")
-    # A 403 is a normal refusal of one operation (a protected file, an upload
-    # name that exists) and must not tear down the whole link.
+    # A 401 for a missing scope, and a 403 refusal, are normal answers for one
+    # operation and must not tear down the whole link.
     return code, data, err
 
 
@@ -1471,10 +1586,16 @@ def open_download(server, username, role, path, timeout=30):
             except Exception:
                 body = {}
                 message = f"HTTP {e.code}"
-            if e.code == 401 and _needs_link_key(body) and attempt == 0:
-                handshake(server["id"])
+            if e.code == 401 and _is_auth_error(body, message) and attempt == 0:
+                repaired = _link_repair(server["id"])
+                if repaired.get("status") in ("pending", "denied"):
+                    update_server(server["id"], status=repaired["status"],
+                                  approved=False,
+                                  last_error=str(repaired.get("error") or "")[:500])
+                    return None, message
+                server = get_server(server["id"], include_key=True) or server
                 continue
-            if e.code == 401:
+            if e.code == 401 and _is_auth_error(body, message):
                 update_server(server["id"], status="denied", approved=False,
                               last_error=str(message)[:500])
             return None, message
@@ -1534,11 +1655,18 @@ def upload_file(server, username, role, folder, name, fileobj, size,
                 update_server(server["id"], status="connected", approved=True,
                               last_error="")
             elif resp.status == 401:
-                if _needs_link_key(data) and attempt == 0:
-                    handshake(server["id"])
+                if _is_auth_error(data) and attempt == 0:
+                    repaired = _link_repair(server["id"])
+                    if repaired.get("status") in ("pending", "denied"):
+                        update_server(server["id"], status=repaired["status"],
+                                      approved=False,
+                                      last_error=str(repaired.get("error") or "")[:500])
+                        return resp.status, data
+                    server = get_server(server["id"], include_key=True) or server
                     continue
-                update_server(server["id"], status="denied", approved=False,
-                              last_error=str(data.get("error") or "access denied")[:500])
+                if _is_auth_error(data):
+                    update_server(server["id"], status="denied", approved=False,
+                                  last_error=str(data.get("error") or "access denied")[:500])
             return resp.status, data
         except Exception as e:
             message = f"{type(e).__name__}: {e}"

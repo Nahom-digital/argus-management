@@ -383,7 +383,7 @@ _MERGE_REMOTE_PATHS = frozenset({
     "/api/merge/handshake", "/api/merge/status", "/api/merge/static",
     "/api/merge/stats", "/api/merge/processes", "/api/merge/connections",
     "/api/merge/files", "/api/merge/download", "/api/merge/delete",
-    "/api/merge/upload",
+    "/api/merge/upload", "/api/merge/unlink",
 })
 
 class _CloudflareOnly(BaseHTTPMiddleware):
@@ -1081,7 +1081,7 @@ def _config_sub_server():
       <div class="px-card-head">
         <div>
           <div class="device-title">Server access requests</div>
-          <div class="settings-subtitle" style="margin-top:6px;">Another panel asked to access this server. It gets nothing until you allow it. Remote admins can open a root terminal here; remote staff only see the scopes their own admin grants. Allowing one does not give this panel access to that panel: add it above if you want both directions.</div>
+          <div class="settings-subtitle" style="margin-top:6px;">Another panel asked to access this server. It gets nothing until you allow it. Remote admins can open a root terminal here; remote staff only see the scopes their own admin grants. Allowing one does not give this panel access to that panel: add it above if you want both directions. Once allowed, only the managing panel can remove the link.</div>
         </div>
         <button class="db-action-btn" onclick="loadMergeRequests()"><svg class="ic"><use href="#ic-refresh-cw"/></svg>Refresh</button>
       </div>
@@ -1549,7 +1549,7 @@ _PANES_TEMPLATE = """
 <div class="mgmt-main">
   <!-- SERVER -->
   <div class="pane" data-pane="server"><div class="pane-scroll">
-    <div class="srv-rail" id="srv-rail">
+    <div class="srv-rail" id="srv-rail" hidden>
       <div class="srv-rail-copy">
         <div class="srv-rail-label">Servers</div>
         <div class="srv-rail-sub" id="srv-rail-sub">This panel, and every server you may manage.</div>
@@ -3309,6 +3309,14 @@ async def api_merge_request_decide(request: Request, server_uid: str):
     action = (body.get("action") or "").strip().lower()
     if action not in ("allow", "deny"):
         return JSONResponse(status_code=400, content={"error": "Choose allow or deny."})
+    record = await DB.run(merge_servers.request_record, server_uid)
+    if action == "deny" and (record or {}).get("status") == "allowed":
+        # Once a manager is approved, only that manager can remove the link.
+        # The managed side can still deny a request that is waiting, and can
+        # deny again after the manager removes it, but it cannot silently pull
+        # the link out from under the panel that owns it.
+        return JSONResponse(status_code=409, content={
+            "error": "This server is already managed. Only the managing panel can remove the link."})
     ok = await DB.run(merge_servers.decide_request, server_uid,
                       action == "allow", _admin_name(request))
     if not ok:
@@ -3350,16 +3358,49 @@ async def api_merge_server_delete(request: Request, server_id: str):
     perms, denied = await _require(request, _is_admin)
     if denied:
         return denied
-    row = await DB.run(merge_servers.get_server, server_id)
+    row = await DB.run(merge_servers.get_server, server_id, True)
+    if not row:
+        return JSONResponse(status_code=404, content={"error": "No such server."})
+    # The manager owns the link, so it also owns the cleanup. Tell the other
+    # panel to drop its allowed request and bound key before the local key is
+    # deleted. Without that the managed side keeps a stale trusted entry, and
+    # a later re-add conflicts with the old link key.
+    previous_status = row.get("status") or "pending"
+    previous_approved = bool(row.get("approved"))
+    await DB.run(merge_servers.update_server, server_id, status="unlinking")
+    try:
+        unlink = await DB.run_net(merge_servers.unlink_peer, server_id)
+    except Exception as e:
+        unlink = {"ok": False, "status": "error",
+                  "error": f"{type(e).__name__}: {e}"}
+    force = (request.query_params.get("force") or "").lower() in ("1", "true", "yes")
+    if not unlink.get("ok") and not force:
+        # Leave the link usable so the admin can retry once the other panel is
+        # back. The temporary status is never shown as a real link state.
+        await DB.run(merge_servers.update_server, server_id,
+                     status=previous_status, approved=previous_approved)
+        return JSONResponse(status_code=502, content={
+            "error": ("That panel did not confirm the link removal. "
+                      "Bring it online and try again, or remove this link locally."),
+            "can_force": True,
+            "unlink": unlink,
+        })
     ok = await DB.run(merge_servers.delete_server, server_id)
     if not ok:
+        await DB.run(merge_servers.update_server, server_id,
+                     status=previous_status, approved=previous_approved)
         return JSONResponse(status_code=404, content={"error": "No such server."})
     # The row is gone, so nothing can reattach to those shells. End the live
     # proxies instead of leaving remote root terminals running behind it.
     await _end_merge_proxies(server_id)
+    forced = bool(force and not unlink.get("ok"))
+    warning = ("The link was removed on this panel, but the other panel did not confirm it. "
+               "It may keep an old entry until it is online and the link is removed again.") if forced else ""
     write_log("ACTION", "SERVER", "Removed linked server", actor=_admin_name(request),
-              ip=_client_ip(request), target=(row or {}).get("host", server_id))
-    return {"status": "ok"}
+              ip=_client_ip(request), target=(row or {}).get("host", server_id),
+              status="ok" if not forced else "warn")
+    return {"status": "ok", "unlink": unlink, "forced": forced,
+            "warning": warning}
 
 # ---------------------------------------------------------------------------
 # Linked management servers: what another panel may call
@@ -3458,6 +3499,29 @@ async def api_merge_status(request: Request):
             "server_uid": ident.get("server_uid"),
             "hostname": ident.get("label"),
             "version": merge_servers.panel_version()}
+
+
+@app.post("/api/merge/unlink")
+async def api_merge_unlink(request: Request):
+    """A manager removed its local link; drop the matching request here.
+
+    The token is signed with the key bound to that one peer, so a different
+    panel cannot unlink somebody else's record. This is cleanup, not a general
+    revoke: the managed panel still cannot call the admin decision endpoint on
+    an allowed link.
+    """
+    data, err = await _merge_incoming(request, purpose="unlink", allow_pending=True)
+    if err:
+        return err
+    uid = str(data.get("iss") or "")
+    if not uid:
+        return JSONResponse(status_code=400, content={"error": "Missing issuer."})
+    removed = await DB.run(merge_servers.delete_request, uid)
+    _merge_revoke_bump(uid)
+    _close_merge_terminals(uid)
+    write_log("INFO", "SECURITY", "Linked server removed its link",
+              actor=f"merge:{uid[:12]}", target=uid)
+    return {"status": "removed", "removed": bool(removed)}
 
 
 @app.get("/api/merge/static")

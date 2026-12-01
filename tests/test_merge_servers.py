@@ -500,3 +500,153 @@ def test_a_legacy_server_row_without_a_link_key_still_uses_the_old_key(db):
             token, merge_servers.ensure_local_identity()["key"])
     finally:
         merge_servers.delete_server(server_id)
+
+
+def test_a_status_reply_without_a_version_keeps_the_known_one(db, monkeypatch):
+    """A status poll that omits the version must not erase the value the
+    handshake already stored. That regression made a healthy panel look like it
+    had never reported a version."""
+    key = "version-keep-key-" + uuid.uuid4().hex
+    server_id = merge_servers.create_server(
+        "pytest version keep", "127.0.0.1", 80, "", key)
+
+    def fake_call(server, path, token, method="GET", body=None, timeout=10):
+        return 200, {"status": "allowed", "server_uid": "remote-uid",
+                     "hostname": "remote-host", "version": ""}, ""
+
+    monkeypatch.setattr(merge_servers, "http_call", fake_call)
+    try:
+        merge_servers.update_server(
+            server_id, server_uid="remote-uid", status="connected",
+            approved=True, remote_version="1.1.0+abcdef")
+        result = merge_servers.refresh_status(server_id)
+        assert result["remote_version"] == "1.1.0+abcdef"
+        row = merge_servers.get_server(server_id)
+        assert row["remote_version"] == "1.1.0+abcdef"
+        assert row["status"] == "connected"
+    finally:
+        merge_servers.delete_server(server_id)
+
+
+def test_an_incoming_handshake_does_not_erase_a_known_version(db):
+    uid = "pytest-version-request-" + uuid.uuid4().hex
+    try:
+        merge_servers.record_request(uid, "peer", "10.0.0.4",
+                                     remote_version="1.1.0+first")
+        merge_servers.record_request(uid, "peer", "10.0.0.4",
+                                     remote_version="")
+        rows = [r for r in merge_servers.list_requests()
+                if r["server_uid"] == uid]
+        assert rows and rows[0]["remote_version"] == "1.1.0+first"
+    finally:
+        conn = db.get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM merge_request WHERE server_uid=%s", (uid,))
+            conn.commit()
+            cur.close()
+        finally:
+            db.release_connection(conn)
+
+
+def test_a_token_rejection_repairs_the_link_before_calling_it_denied(
+        db, monkeypatch):
+    """A stale uid or an unbound link key answers 401. The status check should
+    run the idempotent handshake once and report the real state, not stamp
+    Denied and \"Invalid server token\" over a working link."""
+    key = "repair-key-" + uuid.uuid4().hex
+    server_id = merge_servers.create_server(
+        "pytest repair", "127.0.0.1", 80, "", key)
+    calls = []
+
+    def fake_call(server, path, token, method="GET", body=None, timeout=10):
+        calls.append(path)
+        if path == "/api/merge/status":
+            return 401, {"error": "Invalid server token."}, "Invalid server token."
+        if path == "/api/merge/handshake":
+            claims = merge_servers.verify_token(token, key)
+            assert claims and claims["aud"] == ""
+            return 200, {"status": "allowed", "server_uid": "remote-uid",
+                         "hostname": "remote-host",
+                         "version": merge_servers.panel_version()}, ""
+        return 404, {"error": "unexpected"}, "unexpected"
+
+    monkeypatch.setattr(merge_servers, "http_call", fake_call)
+    try:
+        merge_servers.update_server(
+            server_id, server_uid="remote-uid", status="connected",
+            approved=True, remote_version="")
+        result = merge_servers.refresh_status(server_id)
+        assert calls == ["/api/merge/status", "/api/merge/handshake"]
+        assert result["ok"] is True
+        assert result["status"] == "connected"
+        row = merge_servers.get_server(server_id)
+        assert row["status"] == "connected"
+        assert row["remote_version"] == merge_servers.panel_version()
+    finally:
+        merge_servers.delete_server(server_id)
+
+
+def test_a_data_call_rereads_the_repaired_uid_before_retrying(db, monkeypatch):
+    """The repair handshake may replace the stored uid. The retry token must
+    use the new one, or it repeats the exact 401 that started the repair."""
+    key = "data-repair-key-" + uuid.uuid4().hex
+    server_id = merge_servers.create_server(
+        "pytest data repair", "127.0.0.1", 80, "", key)
+    seen = []
+
+    def fake_call(server, path, token, method="GET", body=None, timeout=10):
+        if path == "/api/merge/handshake":
+            return 200, {"status": "allowed", "server_uid": "fresh-uid",
+                         "hostname": "remote-host",
+                         "version": merge_servers.panel_version()}, ""
+        row = merge_servers.get_server(server_id, include_key=True)
+        link_key = merge_servers._link_key_for_server(row)
+        claims = merge_servers.verify_token(token, link_key)
+        seen.append((claims or {}).get("aud"))
+        if len(seen) == 1:
+            return 401, {"error": "Invalid server token."}, "Invalid server token."
+        return 200, {"ok": True}, ""
+
+    monkeypatch.setattr(merge_servers, "http_call", fake_call)
+    try:
+        merge_servers.update_server(
+            server_id, server_uid="stale-uid", status="connected", approved=True)
+        row = merge_servers.get_server(server_id, include_key=True)
+        code, data, err = merge_servers.call_for_user(
+            row, "admin", "admin", "/api/merge/static")
+        assert code == 200, (code, data, err)
+        assert seen == ["stale-uid", "fresh-uid"]
+        row = merge_servers.get_server(server_id)
+        assert row["server_uid"] == "fresh-uid"
+        assert row["status"] == "connected"
+    finally:
+        merge_servers.delete_server(server_id)
+
+
+def test_unlink_peer_sends_an_authenticated_unlink_token(db, monkeypatch):
+    """The manager's cleanup call is signed with the per-link key and carries
+    the unlink purpose, not the ordinary data purpose."""
+    key = "unlink-key-" + uuid.uuid4().hex
+    server_id = merge_servers.create_server(
+        "pytest unlink", "127.0.0.1", 80, "", key)
+    seen = {}
+
+    def fake_call(server, path, token, method="GET", body=None, timeout=10):
+        seen["path"] = path
+        seen["token"] = token
+        return 200, {"status": "removed"}, ""
+
+    monkeypatch.setattr(merge_servers, "http_call", fake_call)
+    try:
+        merge_servers.update_server(server_id, server_uid="remote-uid")
+        result = merge_servers.unlink_peer(server_id)
+        assert result["ok"] is True
+        assert seen["path"] == "/api/merge/unlink"
+        row = merge_servers.get_server(server_id, include_key=True)
+        claims = merge_servers.verify_token(
+            seen["token"], merge_servers._link_key_for_server(row))
+        assert claims["purpose"] == "unlink"
+        assert claims["aud"] == "remote-uid"
+    finally:
+        merge_servers.delete_server(server_id)

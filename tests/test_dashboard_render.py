@@ -506,3 +506,56 @@ def test_terminal_tabs_and_sockets_are_scoped_and_guarded():
     assert "_forcingNone" in js
     assert "_appMouseProtocol" in js
     assert "term._core.coreMouseService" in js
+
+
+def test_the_server_rail_is_hidden_until_another_server_exists(client):
+    """A one-item rail is a header for a list that should not be there. With
+    only this server, the rail is not rendered at all; Config still has the add
+    form for admins."""
+    page = _page_as(client, "admin")
+    assert 'id="srv-rail" hidden' in page
+    js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
+    assert "railWrap.hidden=!_srvList.length" in js
+    assert "Add another panel in Config, Server Configuration." not in js
+
+
+def test_a_missing_remote_version_is_not_the_mismatch_banner(client):
+    """Only two reported versions can be compared. The old banner fired for a
+    healthy link whose reply merely omitted the version field."""
+    js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
+    assert "did not report its Argus Management version" not in js
+    assert "if(!remote||!local||remote===local) return '';" in js
+    assert "The client is ${remote}; yours is ${local}. Please match them." in js
+
+
+def test_confirmations_use_the_panels_own_dialog(client):
+    """No call site may fall back to the browser's blocking confirm/alert/
+    prompt. Every one goes through the shared app dialog."""
+    js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
+    assert "window.confirm" not in js
+    assert "window.alert" not in js
+    assert "window.prompt" not in js
+    assert "function _appDialogOpen(opts)" in js
+    assert "id=\\\"app-dialog\\\"" in js or "id='app-dialog'" in js
+    assert "uiPrompt('Replace the private key'" in js
+    assert "r.status===502&&d.can_force" in js
+    assert "?force=1" in js
+    assert 'class="merge-locked"' in js
+    assert 'Only that panel can remove the link.' in js
+    css = (ROOT / "static_mgmt" / "dash.css").read_text(encoding="utf-8")
+    for cls in (".app-dialog", ".app-dialog-mark", ".app-dialog-copy"):
+        assert cls in css, cls
+
+
+def test_custom_locations_read_as_routes_not_settings_boxes(client):
+    """The location editor is a route: incoming path, connector, destination,
+    then the options that belong to that route only."""
+    js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
+    for marker in ("px-location-flow", "px-location-step",
+                   "px-location-toggle-grid", "function pxSyncLocation(row)",
+                   "pxRenumberLocations"):
+        assert marker in js, marker
+    css = (ROOT / "static_mgmt" / "dash.css").read_text(encoding="utf-8")
+    for cls in (".px-location-flow", ".px-location-step",
+                ".px-location-connector", ".px-location-toggle"):
+        assert cls in css, cls

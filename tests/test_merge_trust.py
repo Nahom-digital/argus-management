@@ -301,3 +301,68 @@ def test_a_data_token_must_name_this_panel_as_its_audience(client, identity, pee
         "scopes": ["overview"], "purpose": "api"})
     assert client.get("/api/merge/static",
                       headers=_auth(token)).status_code == 401
+
+
+def test_a_managed_panel_cannot_revoke_an_allowed_manager(client, identity, peer):
+    """Once a manager is allowed, only the managing panel removes the link.
+    The managed side may still deny a request that is waiting."""
+    client.cookies.clear()
+    client.cookies.set("session", panel._create_session_token("admin"))
+    try:
+        resp = client.post(
+            f"/api/config/servers/requests/{peer['uid']}",
+            json={"action": "deny"})
+        assert resp.status_code == 409
+        assert merge_servers.request_status(peer["uid"]) == "allowed"
+
+        pending = "pytest-managed-pending-" + uuid.uuid4().hex
+        try:
+            merge_servers.record_request(pending, "pending-peer", "10.0.0.8")
+            resp = client.post(
+                f"/api/config/servers/requests/{pending}",
+                json={"action": "deny"})
+            assert resp.status_code == 200
+            assert merge_servers.request_status(pending) == "denied"
+        finally:
+            _drop_request(pending)
+    finally:
+        client.cookies.clear()
+
+
+def test_a_manager_can_unlink_its_own_allowed_request(client, identity, peer):
+    token = _token(peer["uid"], identity, purpose="unlink", key=peer["key"])
+    resp = client.post("/api/merge/unlink", headers=_auth(token), json={})
+    assert resp.status_code == 200
+    assert resp.json()["removed"] is True
+    assert merge_servers.request_record(peer["uid"])["status"] is None
+    # The old link key stops working; cleanup is a real revocation.
+    own = _token(peer["uid"], identity, scopes=["overview"], key=peer["key"])
+    assert client.get("/api/merge/static",
+                      headers=_auth(own)).status_code == 401
+
+
+def test_removal_is_confirmed_with_the_peer_before_the_local_row_goes(
+        client, identity, monkeypatch):
+    client.cookies.clear()
+    client.cookies.set("session", panel._create_session_token("admin"))
+    key = "delete-check-key-" + uuid.uuid4().hex
+    server_id = merge_servers.create_server(
+        "pytest delete check", "127.0.0.1", 80, "", key)
+    try:
+        merge_servers.update_server(server_id, server_uid="remote-uid",
+                                    status="connected", approved=True)
+        monkeypatch.setattr(merge_servers, "unlink_peer",
+                            lambda _sid, timeout=4: {"ok": False, "status": "down",
+                                                     "error": "unreachable"})
+        resp = client.delete(f"/api/config/servers/{server_id}")
+        assert resp.status_code == 502
+        assert resp.json()["can_force"] is True
+        assert merge_servers.get_server(server_id) is not None
+
+        resp = client.delete(f"/api/config/servers/{server_id}?force=1")
+        assert resp.status_code == 200
+        assert resp.json()["forced"] is True
+        assert merge_servers.get_server(server_id) is None
+    finally:
+        merge_servers.delete_server(server_id)
+        client.cookies.clear()
