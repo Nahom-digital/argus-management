@@ -123,6 +123,26 @@ def test_version_state_calls_out_a_different_panel():
     assert unknown["version_unknown"] is True
 
 
+def test_a_release_with_and_without_a_git_suffix_is_the_same_version():
+    """A copied or packaged install has no .git and reports "1.1.0", while a
+    checkout reports "1.1.0+abc". That is the same release, not a mismatch."""
+    release_only = merge_servers.version_state(
+        "1.1.0", local_version="1.1.0+abc")
+    assert release_only["version_mismatch"] is False
+
+    other_side_without_suffix = merge_servers.version_state(
+        "1.1.0+abc", local_version="1.1.0")
+    assert other_side_without_suffix["version_mismatch"] is False
+
+    both_checkouts_differ = merge_servers.version_state(
+        "1.1.0+def", local_version="1.1.0+abc")
+    assert both_checkouts_differ["version_mismatch"] is True
+
+    different_release = merge_servers.version_state(
+        "1.2.0+abc", local_version="1.1.0+abc")
+    assert different_release["version_mismatch"] is True
+
+
 def test_a_version_difference_does_not_hide_a_connected_server(db):
     """Version mismatch is a warning, not a permission decision. The server
     still has to appear in the list with its status intact."""

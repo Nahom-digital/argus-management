@@ -1,13 +1,12 @@
 """The panel's own mark: the icon in the browser tab.
 
-It is the Argus Recon icon, because the two are one system to the person using
-them and a tab strip with both open should say so. The file ships with the panel
+It is the same crest the top bar and the login card carry, so the tab matches
+the product it belongs to. The file ships with the panel
 (static_mgmt/favicon.svg) rather than being fetched at runtime, which is why
 there is nothing here to configure: no button that could fail, no stored copy
 that could drift, and no outbound request from the panel to get an icon.
 
-It was taken from Recon once, run through the same allowlist sanitizer an
-uploaded avatar is, and committed. Replacing it means replacing that file.
+Replacing the mark means replacing that file.
 """
 import hashlib
 import os

@@ -1695,9 +1695,18 @@ function mergeVersionWarningText(s){
   /* An empty remote_version means the other panel did not send one. That is
      not a mismatch, and the old "update both panels" banner was alarmist and
      often appeared for a healthy link whose status reply simply omitted it.
-     Compare only when both sides actually reported a version. */
-  if(!remote||!local||remote===local) return '';
-  return `The device is connected, but the Argus Management versions do not match. The client is ${remote}; yours is ${local}. Please match them.`;
+     The backend also knows that one install may report a release plus a git
+     revision while a copied install reports the release alone. Trust its
+     version_mismatch flag instead of comparing the raw strings here. */
+  if(!remote||!local) return '';
+  if(s.version_mismatch!==undefined) return s.version_mismatch
+    ? `The device is connected, but the Argus Management versions do not match. The client is ${remote}; yours is ${local}. Please match them.`
+    : '';
+  const split=v=>{const parts=String(v).split('+',2);return {release:parts[0].trim(),build:(parts[1]||'').trim()};};
+  const a=split(local), b=split(remote);
+  if(a.release!==b.release) return `The device is connected, but the Argus Management versions do not match. The client is ${remote}; yours is ${local}. Please match them.`;
+  if(a.build&&b.build&&a.build!==b.build) return `The device is connected, but the Argus Management versions do not match. The client is ${remote}; yours is ${local}. Please match them.`;
+  return '';
 }
 function mergeTargetText(s){
   const scheme=String(s.scheme||'http').toLowerCase();

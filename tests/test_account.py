@@ -236,15 +236,18 @@ def test_the_favicon_is_served_without_a_session(client):
     assert len(r.content) > 100
 
 
-def test_the_favicon_is_the_recon_mark_that_ships_with_the_panel(client):
-    """It is a file in the repository, not something fetched or stored. There is
-    nothing to configure, which is why there is no endpoint to configure it."""
+def test_the_favicon_is_the_crest_that_ships_with_the_panel(client):
+    """It is the same crest as the top bar, a file in the repository, not
+    something fetched or stored. There is nothing to configure."""
     import branding
     client.cookies.clear()
     served = client.get("/favicon.ico").content
     with open(branding._ASSET, "rb") as fh:
         assert served == fh.read()
     assert b"<svg" in served
+    # The two rack rows and their indicator dots are the top-bar crest.
+    assert served.count(b"<rect") >= 3
+    assert b"6.01" in served
     for route in [r.path for r in panel.app.routes if hasattr(r, "path")]:
         assert "brand" not in route, f"{route} still exists"
 

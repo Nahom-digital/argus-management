@@ -524,7 +524,9 @@ def test_a_missing_remote_version_is_not_the_mismatch_banner(client):
     healthy link whose reply merely omitted the version field."""
     js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
     assert "did not report its Argus Management version" not in js
-    assert "if(!remote||!local||remote===local) return '';" in js
+    assert "if(!remote||!local) return '';" in js
+    assert "if(s.version_mismatch!==undefined) return s.version_mismatch" in js
+    assert "const split=v=>{const parts=String(v).split('+',2)" in js
     assert "The client is ${remote}; yours is ${local}. Please match them." in js
 
 

@@ -1,6 +1,8 @@
 # UI and linked-server proof
 
 Screenshots captured with Playwright against a local panel after this change.
+The automated test suite confirms `1.1.0` and `1.1.0+git` are treated as the
+same release, while two genuinely different releases still show the warning.
 
 | File | What it shows |
 | --- | --- |
@@ -39,5 +41,5 @@ create databases. It drops `argus_proof_a` and `argus_proof_b` at start and end.
 ARGUS_LIVE_CHECK=1 python3 docs/proof/two_panel_check.py
 ```
 
-The automated suite is `python3 -m pytest -q` (691 passed, 2 skipped at the
+The automated suite is `python3 -m pytest -q` (692 passed, 2 skipped at the
 time of this change).

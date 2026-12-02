@@ -150,19 +150,42 @@ def _reported_version(value, fallback=""):
     return str(fallback or "").strip()[:64]
 
 
-def version_state(remote_version):
+def _version_parts(value):
+    """Split "release+build" into (release, build).
+
+    The build part is the checkout's git revision. A panel installed from a
+    copy, a package, or an archive has no .git directory and reports only the
+    release. Those two forms are the same version, not a mismatch.
+    """
+    text = str(value or "").strip()
+    release, sep, build = text.partition("+")
+    return release.strip(), build.strip() if sep else ""
+
+
+def version_state(remote_version, local_version=None):
     """Compare a panel's reported version with this installation's version.
 
     A missing version is not treated as a mismatch because a panel running an
     older release cannot report one. It is surfaced separately so the interface
     can still tell the admin that a comparison was impossible.
+
+    Build revisions are compared only when both panels report one. Comparing
+    "1.1.0+abc" with "1.1.0" made a normal install and a git checkout of the
+    same release look different.
     """
-    local = panel_version()
+    local = str(local_version or panel_version()).strip()
     remote = str(remote_version or "").strip()
+    local_release, local_build = _version_parts(local)
+    remote_release, remote_build = _version_parts(remote)
+    mismatch = False
+    if remote and remote_release != local_release:
+        mismatch = True
+    elif remote_build and local_build and remote_build != local_build:
+        mismatch = True
     return {
         "local_version": local,
         "remote_version": remote,
-        "version_mismatch": bool(remote) and remote != local,
+        "version_mismatch": mismatch,
         "version_unknown": not bool(remote),
     }
 
