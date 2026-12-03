@@ -26,6 +26,8 @@ PROBES = {
     # this probe is meant to exercise.
     "disk_upload":   ("POST", "/api/system/upload"),
     "disk_delete":   ("DELETE", "/api/system/delete"),
+    # The empty body reaches validation and is refused before anything is renamed.
+    "disk_manage":   ("POST", "/api/system/rename"),
     "db_read":       ("GET", "/api/config/db/tables"),
     "net_proxy":     ("GET", "/api/config/proxy/hosts"),
     "svc_status":    ("GET", "/api/services"),
@@ -131,6 +133,27 @@ def test_a_staff_account_with_nothing_reaches_nothing(client, conn):
             assert _call(client, method, url).status_code == 403, url
         for url in ADMIN_ONLY:
             assert client.get(url).status_code == 403, url
+    finally:
+        pu.delete_user(conn, STAFF)
+
+
+def test_disk_manage_covers_move(client, conn, tmp_path):
+    """The grant says "Rename, move and copy", so a holder can move without
+    also holding the delete grant. Copy and move still go through the same
+    blocklists as before."""
+    _staff_with(conn, {"disk_scope": "full", "disk_manage": True})
+    try:
+        _sign_in_as(client, STAFF)
+        source = tmp_path / "file.txt"
+        source.write_text("x", encoding="utf-8")
+        dest = tmp_path / "dest"
+        dest.mkdir()
+        r = client.post("/api/system/transfer",
+                        json={"path": str(source), "dest": str(dest),
+                              "mode": "move"})
+        assert r.status_code == 200, r.text
+        assert (dest / "file.txt").exists()
+        assert not source.exists()
     finally:
         pu.delete_user(conn, STAFF)
 

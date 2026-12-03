@@ -676,7 +676,7 @@
   #srv-detail-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;
     padding:14px 18px; border-bottom:1px solid var(--gray-200); flex-shrink:0; }
   #srv-detail-title { font-weight:700; font-size:16px; color:var(--black); }
-  #srv-detail-body { flex:1; overflow:auto; padding:14px 18px; }
+  #srv-detail-body { flex:1; overflow:auto; padding:14px 18px; overflow-anchor:none; }
   #srv-detail-body table { width:100%; border-collapse:separate; border-spacing:0; font-size:12.5px; }
   #srv-detail-body th, #srv-detail-body td { text-align:left; padding:6px 8px; white-space:nowrap; }
   #srv-detail-body td { border-bottom:1px solid var(--gray-100); }
@@ -698,8 +698,22 @@
       0 -15px 0 var(--white);
   }
   .net-tools { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+  .net-tools-left, .net-tools-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .net-filter { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:600; color:var(--gray-700); cursor:pointer; user-select:none; }
   .net-filter input { width:14px; height:14px; margin:0; accent-color:var(--accent); cursor:pointer; }
+  .net-search { width:min(260px,100%); padding:5px 8px; border:1px solid var(--gray-200);
+    border-radius:6px; background:var(--white); color:var(--black);
+    font-family:var(--mono); font-size:11.5px; }
+  .net-search:focus { border-color:var(--accent); outline:2px solid var(--ring); outline-offset:1px; }
+  .net-pause { padding:4px 10px; border:1px solid var(--gray-200); border-radius:5px;
+    background:var(--white); color:var(--black); font-family:var(--font);
+    font-size:11.5px; font-weight:600; cursor:pointer; }
+  .net-pause:hover { border-color:var(--gray-300); }
+  .net-pause[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff7ea; }
+  [data-theme="dark"] .net-pause[aria-pressed="true"] { color:#20160c; }
+  .net-paused-note { font-size:11px; color:var(--gray-600); font-family:var(--mono); }
+  .net-newchip { padding:2px 7px; border-radius:999px; background:color-mix(in srgb, var(--accent) 12%, var(--white));
+    color:var(--accent); font-family:var(--mono); font-size:10.5px; font-weight:700; }
   .net-intro { font-size:12px; color:var(--gray-600); line-height:1.55; margin-bottom:6px; }
   .net-warn { margin:6px 0 8px; padding:7px 9px; border:1px solid color-mix(in srgb, var(--warn) 28%, var(--gray-200));
     border-radius:6px; background:color-mix(in srgb, var(--warn) 8%, var(--white)); color:var(--warn); font-size:11px; line-height:1.45; }
@@ -709,6 +723,27 @@
     white-space:nowrap; font-variant-numeric:tabular-nums; }
   .net-rate.muted { color:var(--gray-400); font-weight:400; }
   .net-rate.sampling { color:var(--gray-500); font-weight:400; font-style:italic; }
+  /* A new row is marked once and loses the mark by itself. The inline tag is
+     always in the cell, so showing it costs no extra repaint. */
+  .net-newtag { display:none; margin-left:5px; padding:1px 5px; border-radius:3px;
+    background:color-mix(in srgb, var(--accent) 14%, var(--white)); color:var(--accent);
+    font-family:var(--font); font-size:10px; font-weight:700; text-transform:uppercase; }
+  .net-row-new { background:color-mix(in srgb, var(--accent) 6%, var(--white));
+    box-shadow:inset 3px 0 0 var(--accent); }
+  .net-row-new .net-newtag { display:inline-block; }
+  /* Closing rows keep their place for a few seconds, then fade in place. That
+     stops every row below them from jumping up while somebody is reading. */
+  .net-row-closed { opacity:.55; }
+  .net-row-closed .net-rate, .net-row-closed .net-closed { color:var(--gray-400); }
+  .net-closed { font-weight:700; letter-spacing:.03em; }
+  .net-row-fade { opacity:0; transition:opacity .4s ease; }
+  @media (prefers-reduced-motion: reduce) { .net-row-fade { transition:none; } }
+  @media (max-width:560px) {
+    .net-tools-left { flex:1 1 100%; }
+    .net-search { flex:1 1 100%; width:100%; }
+    .net-table th:nth-child(1), .net-table td:nth-child(1),
+    .net-table th:nth-child(7), .net-table td:nth-child(7) { display:none; }
+  }
   .fb-crumbs { font-family:monospace; font-size:12px; word-break:break-all; margin-bottom:10px; color:var(--gray-600); }
   .fb-row { display:flex; align-items:center; gap:10px; padding:6px 4px; border-bottom:1px solid var(--gray-100); }
   .fb-name { flex:1; min-width:0; display:flex; align-items:center; gap:6px; cursor:default; }
@@ -724,8 +759,50 @@
     background:var(--gray-100); color:var(--gray-700); font-family:var(--mono);
     font-size:11px; line-height:1.3; text-align:center; white-space:nowrap; }
   .fb-format.dir { background:transparent; color:var(--gray-500); font-family:var(--font); font-style:italic; }
-  .fb-dl { font-size:12px; flex:0 0 auto; }
-  .fb-locked { font-size:11px; color:var(--gray-600); font-style:italic; }
+  .fb-hint { font-size:11px; color:var(--gray-500); margin:-4px 0 8px; }
+  .fb-clip { display:flex; align-items:center; gap:7px; margin-bottom:8px; padding:6px 9px;
+    border:1px dashed color-mix(in srgb, var(--accent) 38%, var(--gray-200));
+    border-radius:6px; background:color-mix(in srgb, var(--accent) 5%, var(--white));
+    color:var(--gray-700); font-size:11.5px; }
+  .fb-clip .ic { width:14px; height:14px; color:var(--accent); flex:0 0 auto; }
+  .fb-clip b { color:var(--black); }
+  .fb-clip-clear { margin-left:auto; padding:2px 7px; border:1px solid var(--gray-200);
+    border-radius:4px; background:var(--white); color:var(--gray-600);
+    font-family:var(--font); font-size:11px; cursor:pointer; }
+  .fb-clip-clear:hover { color:var(--black); border-color:var(--gray-300); }
+  .fb-cut { opacity:.5; }
+  .fb-row-menu { background:color-mix(in srgb, var(--accent) 6%, var(--white)); }
+  /* The row menu is fixed to the viewport and appended to the body, so the
+     modal's own scroll box cannot clip it. */
+  .fb-menu { position:fixed; z-index:2800; min-width:220px; max-width:min(300px,92vw);
+    padding:5px; border:1px solid var(--gray-200); border-radius:8px;
+    background:var(--white); color:var(--black); box-shadow:0 12px 36px rgba(0,0,0,.26); }
+  .fb-menu[hidden] { display:none; }
+  .fb-menu-item { display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px;
+    border:0; border-radius:5px; background:transparent; color:var(--black);
+    font-family:var(--font); font-size:12.5px; text-align:left; cursor:pointer; }
+  .fb-menu-item .ic { width:15px; height:15px; color:var(--gray-500); flex:0 0 auto; }
+  .fb-menu-item:hover:not([disabled]), .fb-menu-item:focus-visible:not([disabled]) {
+    background:var(--accent-soft); outline:none; }
+  .fb-menu-item:focus-visible:not([disabled]) { box-shadow:inset 0 0 0 1px var(--accent); }
+  .fb-menu-item.danger, .fb-menu-item.danger .ic { color:var(--danger); }
+  .fb-menu-item[disabled] { color:var(--gray-400); cursor:not-allowed; }
+  .fb-menu-item[disabled] .ic { color:var(--gray-300); }
+  .fb-menu-sep { height:1px; margin:4px 6px; background:var(--gray-200); }
+  .fb-props-modal { width:min(560px,92vw); }
+  .fb-props-body { min-height:80px; }
+  .fb-props-table { display:flex; flex-direction:column; gap:0; margin-bottom:12px; }
+  .fb-props-row { display:grid; grid-template-columns:110px minmax(0,1fr); gap:10px;
+    padding:6px 0; border-bottom:1px solid var(--gray-100); font-size:12.5px; }
+  .fb-props-row span { color:var(--gray-600); }
+  .fb-props-row b { font-weight:600; color:var(--black); overflow-wrap:anywhere; }
+  .fb-props-note { margin-top:6px; padding:6px 8px; border-radius:5px;
+    background:color-mix(in srgb, var(--warn) 8%, var(--white));
+    color:var(--warn); font-size:11px; line-height:1.45; }
+  @media (max-width:560px) {
+    .fb-props-row { grid-template-columns:88px minmax(0,1fr); }
+    .fb-menu { min-width:200px; }
+  }
 
   /* Upload queue. The backdrop intentionally has no click handler: progress is
      not something a stray click outside the card should hide. */
@@ -781,7 +858,6 @@
     .fb-row { gap:7px; }
     .fb-size { width:58px; font-size:10.5px; }
     .fb-format { min-width:46px; padding:1px 3px; font-size:10px; }
-    .fb-dl { font-size:10.5px; }
   }
   @media (max-width:560px) {
     #upload-overlay { padding:12px; }

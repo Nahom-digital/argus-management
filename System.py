@@ -17,8 +17,11 @@ import sys
 import time
 import shlex
 import select
+import errno
 import platform
 import shutil
+import zipfile
+import tempfile
 import subprocess
 import logging
 import threading
@@ -1461,13 +1464,29 @@ def _within(root, full):
         return False
 
 
-def list_dir(path=None, root=None):
+def _child_count(path, limit=1000):
+    """Count direct children for the browser's item count. Stops at the limit
+    so one huge folder cannot hold up the listing."""
+    count = 0
+    try:
+        with os.scandir(path) as it:
+            for _ in it:
+                count += 1
+                if count >= limit:
+                    return count, True
+    except OSError:
+        return None, False
+    return count, False
+
+
+def list_dir(path=None, root=None, trusted=False):
     """Read-only directory listing for the file browser. Folders first, then
     files; each file is flagged downloadable unless it is source or a secret.
 
     When root is set the listing is confined to that subtree: a path outside it
     is refused, and the parent link stops at the sandbox instead of walking up
-    into the rest of the filesystem.
+    into the rest of the filesystem. trusted skips the secret/source blocklist
+    for an admin, or for a staff member confined to their own home.
     """
     root = _sandbox_root(root)
     base = os.path.realpath(os.path.expanduser(path or root or "/"))
@@ -1488,14 +1507,30 @@ def list_dir(path=None, root=None):
         full = os.path.join(base, name)
         try:
             is_dir = os.path.isdir(full)
-            size = 0 if is_dir else os.path.getsize(full)
+            is_link = os.path.islink(full)
+            if is_dir:
+                count, count_truncated = _child_count(full)
+                size_h = ("" if count is None else
+                          f"{count}{'+' if count_truncated else ''} "
+                          f"item{'s' if count != 1 or count_truncated else ''}")
+                size = 0
+            else:
+                count, count_truncated = None, False
+                size = os.path.getsize(full)
+                size_h = _human_bytes(size)
+            link_target_ok = (not is_link) or _within(root, os.path.realpath(full))
             entries.append({
                 "name": name,
                 "path": full,
                 "is_dir": is_dir,
-                "size_h": "" if is_dir else _human_bytes(size),
-                "downloadable": (not is_dir) and (not _download_blocked(full)),
-                "deletable": (not is_dir) and (not _delete_blocked(full)),
+                "is_link": is_link,
+                "count": count,
+                "count_truncated": count_truncated,
+                "size": size,
+                "size_h": size_h,
+                "downloadable": ((trusted and link_target_ok) or
+                                 ((not is_link) and (not _download_blocked(full)))),
+                "deletable": trusted or ((not is_link) and (not _delete_blocked(full))),
             })
         except Exception:
             continue
@@ -1505,7 +1540,7 @@ def list_dir(path=None, root=None):
             "entries": entries}
 
 
-def resolve_download(path, root=None):
+def resolve_download(path, root=None, trusted=False):
     """Validate a download request. Returns (abspath, None) when allowed, or
     (None, reason) when the file is missing, blocked, or outside the sandbox."""
     root = _sandbox_root(root)
@@ -1514,7 +1549,7 @@ def resolve_download(path, root=None):
         return None, "blocked"
     if not os.path.isfile(full):
         return None, "not_found"
-    if _download_blocked(full):
+    if not trusted and _download_blocked(full):
         return None, "blocked"
     return full, None
 
@@ -1527,37 +1562,85 @@ _DELETE_DENY_PREFIXES = _real_prefixes(
      "/var/spool/cron", "/var/spool/at"))
 _DELETE_DENY_EXACT = {_path_key(p) for p in ("/", "/root", "/home")}
 
+def _input_path(path):
+    """A normalized absolute path for a user-supplied path.
+
+    normpath removes a trailing slash before the islink test. Without it
+    "/home/user/link/" reports as a directory and the caller would operate on
+    the link target instead of refusing the link.
+    """
+    raw = os.path.expanduser(path or "")
+    return os.path.normpath(os.path.abspath(raw)) if raw else ""
+
+
 def _delete_blocked(path):
     if _path_key(path) in _DELETE_DENY_EXACT:
         return True
     key = os.path.normcase(os.path.realpath(path)).casefold()
     if any(_inside(key, prefix) for prefix in _DELETE_DENY_PREFIXES):
         return True
+    # Folders are deletable now. A folder that contains a protected tree must
+    # not be removed as a whole, or deleting /var would take the database and
+    # the install directory with it.
+    if any(_inside(prefix, key)
+           for prefix in (_DELETE_DENY_PREFIXES + _DL_BLOCK_DIRS)):
+        return True
     return _download_blocked(path)  # never delete secrets, keys, or source either
 
 
-def resolve_delete(path, root=None):
-    """Validate a delete request. Directories are refused outright, this is
-    a file browser and not rm -rf. Returns (abspath, None) or (None, reason)."""
+def _tree_delete_blocked(path):
+    """True when a tree holds an entry the delete blocklist protects."""
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        for name in dirnames + filenames:
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                continue
+            if _delete_blocked(full):
+                return True
+    return False
+
+
+def resolve_delete(path, root=None, staff=False, trusted=False):
+    """Validate a delete request. A folder is deleted with its contents, so
+    the protected prefixes and the secret-file blocklist still apply unless the
+    caller is trusted. Returns (abspath, None) or (None, reason)."""
     root = _sandbox_root(root)
-    full = os.path.realpath(os.path.expanduser(path or ""))
+    requested = _input_path(path)
+    if not requested:
+        return None, "not_found"
+    full = os.path.realpath(requested)
     if not _within(root, full):
         return None, "blocked"
+    if os.path.islink(requested):
+        if not trusted:
+            # Removing a link is not the same as removing what it points at.
+            return None, "blocked"
+        # A trusted caller may unlink the link itself. delete_file checks the
+        # link again and removes the link, never the target.
+        if not _within(root, requested):
+            return None, "blocked"
+        return requested, None
     if not os.path.exists(full):
         return None, "not_found"
-    if os.path.isdir(full):
-        return None, "is_directory"
-    if _delete_blocked(full):
+    if not trusted and (_delete_blocked(full) or
+                        (staff and _upload_staff_blocked(full))):
         return None, "blocked"
     return full, None
 
 
-def delete_file(path, root=None):
-    full, reason = resolve_delete(path, root=root)
+def delete_file(path, root=None, staff=False, trusted=False):
+    full, reason = resolve_delete(path, root=root, staff=staff, trusted=trusted)
     if reason:
         return False, reason
     try:
-        os.remove(full)
+        if os.path.islink(full):
+            os.unlink(full)
+        elif os.path.isdir(full):
+            if not trusted and _tree_delete_blocked(full):
+                return False, "protected_contents"
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
         return True, None
     except OSError as e:
         return False, str(e)
@@ -1583,7 +1666,7 @@ def _upload_staff_blocked(path):
     return any(_inside(key, prefix) for prefix in _UPLOAD_STAFF_DENY_PREFIXES)
 
 
-def resolve_upload(path, name, root=None, staff=False):
+def resolve_upload(path, name, root=None, staff=False, trusted=False):
     """Validate an upload destination.
 
     Returns (directory, destination, None) when the name may be written into
@@ -1596,7 +1679,7 @@ def resolve_upload(path, name, root=None, staff=False):
     directory = os.path.realpath(os.path.expanduser(path or root or "/"))
     if not _within(root, directory):
         return None, None, "blocked"
-    if staff and _upload_staff_blocked(directory):
+    if staff and not trusted and _upload_staff_blocked(directory):
         return None, None, "blocked"
     if not os.path.isdir(directory):
         return None, None, "not_a_directory"
@@ -1637,6 +1720,509 @@ def finish_upload(temp_path, dest, owner=None):
         if getattr(e, "errno", None) == 17:  # EEXIST
             return False, "exists"
         return False, str(e)
+
+
+# --- rename, move, copy, properties and folder archives ----------------------
+# Every operation below resolves the source and destination through realpath and
+# re-checks the same sandbox and blocklists a download or an upload uses. A
+# rename must not turn a protected name into a downloadable one, and a copy must
+# not carry a secret or a symlink into a public folder.
+ARCHIVE_MAX_BYTES = 4 * 1024 ** 3
+ARCHIVE_MAX_OUTPUT_BYTES = 2 * 1024 ** 3
+ARCHIVE_MAX_FILES = 50000
+COPY_MAX_BYTES = 8 * 1024 ** 3
+COPY_MAX_FILES = 100000
+PROPS_MAX_ENTRIES = 200000
+
+
+class ArchiveTooLarge(Exception):
+    """Raised while building an archive that is past its size or file cap."""
+
+
+def _valid_entry_name(name):
+    if not isinstance(name, str):
+        return False
+    if not name or name in (".", "..") or "\x00" in name:
+        return False
+    if "/" in name or "\\" in name:
+        return False
+    return len(os.fsencode(name)) <= 255
+
+
+def _write_blocked(path, staff=False):
+    """A path that must not be created, renamed or used as a destination."""
+    if _download_blocked(path):
+        return True
+    if staff and _upload_staff_blocked(path):
+        return True
+    return False
+
+
+def _chown_tree(path, owner):
+    """Give a staff member's own files back to their system account."""
+    if not owner:
+        return
+    try:
+        import pwd
+        pw = pwd.getpwnam(owner)
+    except (KeyError, ImportError):
+        return
+    if os.path.islink(path):
+        try:
+            os.chown(path, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
+        except OSError:
+            pass
+        return
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        try:
+            os.chown(dirpath, pw.pw_uid, pw.pw_gid)
+        except OSError:
+            pass
+        for name in dirnames + filenames:
+            full = os.path.join(dirpath, name)
+            try:
+                os.chown(full, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
+            except OSError:
+                pass
+
+
+def resolve_rename(path, name, root=None, staff=False, trusted=False):
+    """Validate a rename in place. Returns (source, destination, reason)."""
+    root = _sandbox_root(root)
+    requested = _input_path(path)
+    if not requested:
+        return None, None, "not_found"
+    is_link = os.path.islink(requested)
+    real = os.path.realpath(requested)
+    if not _within(root, real):
+        return None, None, "blocked"
+    if is_link:
+        if not trusted or not _within(root, requested):
+            return None, None, "blocked"
+        src = requested
+    else:
+        src = real
+        if not os.path.exists(src):
+            return None, None, "not_found"
+    if not trusted and (_delete_blocked(real) or
+                        (staff and _upload_staff_blocked(real))):
+        return None, None, "blocked"
+    if not _valid_entry_name(name):
+        return None, None, "bad_name"
+    dest = os.path.join(os.path.dirname(src), name)
+    if dest == src:
+        return src, src, None
+    if os.path.lexists(dest):
+        return None, None, "exists"
+    if is_link:
+        if not _within(root, dest):
+            return None, None, "blocked"
+        if not trusted and _write_blocked(dest, staff):
+            return None, None, "blocked"
+        return src, dest, None
+    real_dest = os.path.realpath(dest)
+    if os.path.dirname(real_dest) != os.path.dirname(src) or \
+            not _within(root, real_dest):
+        return None, None, "blocked"
+    if not trusted and _write_blocked(real_dest, staff):
+        return None, None, "blocked"
+    return src, real_dest, None
+
+
+def rename_path(path, name, root=None, staff=False, trusted=False, owner=None):
+    src, dest, reason = resolve_rename(path, name, root=root, staff=staff,
+                                       trusted=trusted)
+    if reason:
+        return False, reason
+    if src == dest:
+        return True, None
+    try:
+        os.rename(src, dest)
+        _chown_tree(dest, owner)
+        return True, None
+    except OSError as e:
+        return False, str(e)
+
+
+def resolve_transfer(path, dest_dir, root=None, staff=False, move=False,
+                     trusted=False):
+    """Validate a copy or move into a folder. Returns (source, destination, reason)."""
+    root = _sandbox_root(root)
+    requested = _input_path(path)
+    if not requested:
+        return None, None, "not_found"
+    is_link = os.path.islink(requested)
+    real = os.path.realpath(requested)
+    if not _within(root, real):
+        return None, None, "blocked"
+    if is_link and not trusted:
+        return None, None, "blocked"
+    src = requested if is_link else real
+    if not is_link and not os.path.exists(src):
+        return None, None, "not_found"
+    if not trusted and (_write_blocked(real, staff) or
+                        (move and _delete_blocked(real))):
+        return None, None, "blocked"
+    dest_dir = os.path.realpath(_input_path(dest_dir))
+    if not _within(root, dest_dir):
+        return None, None, "blocked"
+    if staff and not trusted and _upload_staff_blocked(dest_dir):
+        return None, None, "blocked"
+    if not os.path.isdir(dest_dir):
+        return None, None, "not_a_directory"
+    if os.path.isdir(real) and _within(real, dest_dir):
+        return None, None, "into_self"
+    dest = os.path.join(dest_dir, os.path.basename(src))
+    if os.path.lexists(dest):
+        return None, None, "exists"
+    real_dest = os.path.realpath(dest)
+    if os.path.dirname(real_dest) != dest_dir or not _within(root, real_dest):
+        return None, None, "blocked"
+    if not trusted and _write_blocked(real_dest, staff):
+        return None, None, "blocked"
+    return src, real_dest, None
+
+
+def _tree_unsafe_reason(path, trusted=False):
+    """Why a tree cannot be copied safely, or None when it can."""
+    if os.path.islink(path) and not trusted:
+        return "blocked"
+    if not os.path.isdir(path):
+        return None
+    files = 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        for name in list(dirnames):
+            full = os.path.join(dirpath, name)
+            if not trusted and (os.path.islink(full) or _download_blocked(full)):
+                return "blocked"
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            if not trusted and (os.path.islink(full) or _download_blocked(full)):
+                return "blocked"
+            if os.path.islink(full):
+                continue
+            if not os.path.isfile(full):
+                return "blocked"
+            try:
+                total += os.path.getsize(full)
+            except OSError:
+                continue
+            files += 1
+            if files > COPY_MAX_FILES or total > COPY_MAX_BYTES:
+                return "too_large"
+    return None
+
+
+def _copy_tree(src, dest, trusted=False, owner=None):
+    """Copy a file or tree. Returns (ok, reason)."""
+    created = False
+    try:
+        if os.path.isdir(src):
+            os.makedirs(dest)
+            created = True
+            for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+                rel = os.path.relpath(dirpath, src)
+                target = dest if rel == "." else os.path.join(dest, rel)
+                os.makedirs(target, exist_ok=True)
+                for name in list(dirnames):
+                    full = os.path.join(dirpath, name)
+                    if os.path.islink(full):
+                        if not trusted:
+                            raise OSError("a symbolic link cannot be copied")
+                        os.symlink(os.readlink(full), os.path.join(target, name))
+                        dirnames.remove(name)
+                        continue
+                    os.makedirs(os.path.join(target, name), exist_ok=True)
+                for name in filenames:
+                    full = os.path.join(dirpath, name)
+                    if os.path.islink(full):
+                        if not trusted:
+                            raise OSError("a symbolic link cannot be copied")
+                        os.symlink(os.readlink(full), os.path.join(target, name))
+                        continue
+                    if not os.path.isfile(full):
+                        raise OSError("an unsupported file cannot be copied")
+                    shutil.copy2(full, os.path.join(target, name))
+        else:
+            try:
+                out = open(dest, "xb")
+            except FileExistsError:
+                return False, "exists"
+            created = True
+            with out, open(src, "rb") as source:
+                shutil.copyfileobj(source, out)
+            shutil.copystat(src, dest)
+        _chown_tree(dest, owner)
+        return True, None
+    except OSError as e:
+        if created:
+            try:
+                if os.path.isdir(dest):
+                    shutil.rmtree(dest)
+                elif os.path.lexists(dest):
+                    os.remove(dest)
+            except OSError:
+                pass
+        return False, str(e)
+
+
+def transfer_path(path, dest_dir, root=None, staff=False, mode="copy",
+                  trusted=False, owner=None):
+    """Copy or move a file or folder into another folder."""
+    src, dest, reason = resolve_transfer(path, dest_dir, root=root, staff=staff,
+                                         move=(mode == "move"), trusted=trusted)
+    if reason:
+        return False, reason
+    if mode == "move":
+        try:
+            os.rename(src, dest)
+            _chown_tree(dest, owner)
+            return True, None
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                return False, str(e)
+            unsafe = _tree_unsafe_reason(src, trusted)
+            if unsafe:
+                return False, unsafe
+            ok, detail = _copy_tree(src, dest, trusted, owner)
+            if not ok:
+                return False, detail
+            try:
+                if os.path.islink(src):
+                    os.unlink(src)
+                elif os.path.isdir(src):
+                    shutil.rmtree(src)
+                else:
+                    os.remove(src)
+            except OSError as e2:
+                return False, f"copied, but the source could not be removed: {e2}"
+            return True, None
+    unsafe = _tree_unsafe_reason(src, trusted)
+    if unsafe:
+        return False, unsafe
+    return _copy_tree(src, dest, trusted, owner)
+
+
+def resolve_mkdir(path, name, root=None, staff=False, trusted=False):
+    """Validate a new folder directly inside the requested directory."""
+    root = _sandbox_root(root)
+    parent = os.path.realpath(_input_path(path))
+    if not _within(root, parent):
+        return None, None, "blocked"
+    if not os.path.isdir(parent):
+        return None, None, "not_a_directory"
+    if staff and not trusted and _upload_staff_blocked(parent):
+        return None, None, "blocked"
+    if not _valid_entry_name(name):
+        return None, None, "bad_name"
+    dest = os.path.join(parent, name)
+    if os.path.lexists(dest):
+        return None, None, "exists"
+    real_dest = os.path.realpath(dest)
+    if os.path.dirname(real_dest) != parent or not _within(root, real_dest):
+        return None, None, "blocked"
+    if not trusted and _write_blocked(real_dest, staff):
+        return None, None, "blocked"
+    return parent, dest, None
+
+
+def mkdir_path(path, name, root=None, staff=False, trusted=False, owner=None):
+    """Create one folder inside a directory."""
+    parent, dest, reason = resolve_mkdir(path, name, root=root, staff=staff,
+                                         trusted=trusted)
+    if reason:
+        return False, reason
+    try:
+        os.mkdir(dest)
+        _chown_tree(dest, owner)
+        return True, None
+    except OSError as e:
+        return False, str(e)
+
+
+def _format_timestamp(ts):
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def path_properties(path, root=None, trusted=False):
+    """Metadata for the properties panel, including a recursive folder size.
+
+    Symlinks are described, not followed, and an unreadable child only makes
+    the result partial instead of failing the whole request.
+    """
+    root = _sandbox_root(root)
+    requested = _input_path(path)
+    if not requested:
+        return {"error": "not_found"}
+    full = os.path.realpath(requested)
+    if not _within(root, full):
+        return {"error": "blocked"}
+    if not os.path.lexists(requested):
+        return {"error": "not_found"}
+    is_link = os.path.islink(requested)
+    try:
+        st = os.lstat(requested)
+    except OSError as e:
+        return {"error": str(e)}
+    is_dir = (not is_link) and os.path.isdir(full)
+    has_birth = hasattr(st, "st_birthtime")
+    created_ts = getattr(st, "st_birthtime", None)
+    if created_ts is None:
+        created_ts = st.st_ctime
+    info = {
+        "name": os.path.basename(full.rstrip(os.sep)) or full,
+        "path": full,
+        "is_dir": is_dir,
+        "is_link": is_link,
+        "type": "Folder" if is_dir else "Link" if is_link else "File",
+        "size": st.st_size,
+        "size_h": _human_bytes(st.st_size),
+        "created_h": _format_timestamp(created_ts),
+        "created_source": "birth" if has_birth else "changed",
+        "modified_h": _format_timestamp(st.st_mtime),
+        "protected": (not trusted) and bool(_download_blocked(full)),
+        "files": 0,
+        "dirs": 0,
+        "items": 0,
+        "truncated": False,
+        "partial": False,
+    }
+    if is_link:
+        try:
+            info["link_target"] = os.readlink(requested)
+        except OSError:
+            pass
+    if not is_dir:
+        return info
+    files = 0
+    dirs = 0
+    total = 0
+    truncated = False
+    partial = False
+    stack = [full]
+    while stack and not truncated:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs += 1
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            files += 1
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        partial = True
+                    if files + dirs >= PROPS_MAX_ENTRIES:
+                        truncated = True
+                        break
+        except OSError:
+            partial = True
+    info.update({
+        "files": files,
+        "dirs": dirs,
+        "items": files + dirs,
+        "size": total,
+        "size_h": _human_bytes(total),
+        "truncated": truncated,
+        "partial": partial,
+    })
+    return info
+
+
+def _archive_filename(full):
+    base = os.path.basename(full.rstrip(os.sep)) or "archive"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "archive"
+    return safe + ".zip"
+
+
+def build_archive(path, root=None, trusted=False):
+    """Build a zip for a file or folder and return (tempfile, name, reason).
+
+    The archive is written to an unnamed temporary file, so the caller can
+    stream it and close it without leaving a path behind. Protected entries and
+    symlinks are skipped unless the caller is trusted.
+    """
+    root = _sandbox_root(root)
+    requested = _input_path(path)
+    if not requested:
+        return None, None, "not_found"
+    full = os.path.realpath(requested)
+    if not _within(root, full):
+        return None, None, "blocked"
+    if os.path.islink(requested) and not trusted:
+        return None, None, "blocked"
+    if not os.path.lexists(requested):
+        return None, None, "not_found"
+    if not trusted and _download_blocked(full):
+        return None, None, "blocked"
+    tmp = None
+    try:
+        tmp = tempfile.TemporaryFile(prefix="argus-archive-")
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED,
+                             allowZip64=True) as zf:
+            total = 0
+            count = 0
+            skipped = 0
+            if os.path.isdir(full):
+                parent = os.path.dirname(full.rstrip(os.sep)) or os.sep
+                for dirpath, dirnames, filenames in os.walk(full, followlinks=False):
+                    keep = []
+                    for name in dirnames:
+                        child = os.path.join(dirpath, name)
+                        if os.path.islink(child) or \
+                                (not trusted and _download_blocked(child)):
+                            skipped += 1
+                        else:
+                            keep.append(name)
+                    dirnames[:] = keep
+                    for name in filenames:
+                        child = os.path.join(dirpath, name)
+                        if os.path.islink(child) or \
+                                (not trusted and _download_blocked(child)) or \
+                                not os.path.isfile(child):
+                            skipped += 1
+                            continue
+                        try:
+                            total += os.path.getsize(child)
+                        except OSError:
+                            skipped += 1
+                            continue
+                        count += 1
+                        if count > ARCHIVE_MAX_FILES or total > ARCHIVE_MAX_BYTES:
+                            raise ArchiveTooLarge()
+                        zf.write(child, os.path.relpath(child, parent))
+                        if tmp.tell() > ARCHIVE_MAX_OUTPUT_BYTES:
+                            raise ArchiveTooLarge()
+                if skipped:
+                    zf.writestr(
+                        ".argus-archive-note.txt",
+                        f"{skipped} protected or symbolic-link item(s) were "
+                        "left out of this archive.\n")
+            else:
+                total = os.path.getsize(full)
+                if total > ARCHIVE_MAX_BYTES:
+                    raise ArchiveTooLarge()
+                zf.write(full, os.path.basename(full))
+        if tmp.tell() > ARCHIVE_MAX_OUTPUT_BYTES:
+            raise ArchiveTooLarge()
+        tmp.seek(0)
+        return tmp, _archive_filename(full), None
+    except ArchiveTooLarge:
+        if tmp is not None:
+            tmp.close()
+        return None, None, "too_large"
+    except (OSError, zipfile.BadZipFile) as e:
+        if tmp is not None:
+            tmp.close()
+        return None, None, str(e)
 
 
 # --- Server launch configuration ---------------------------------------------

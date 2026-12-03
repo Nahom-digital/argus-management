@@ -187,9 +187,12 @@ def test_the_file_browser_keeps_the_suffix_visible_and_shows_its_format():
     assert "fb-stem" in js and "fb-ext" in js
     assert ".fb-stem" in css and "text-overflow:ellipsis" in css
     assert "function fileFormat" in js
-    row = next(line for line in js.splitlines()
-               if '<div class="fb-row">${name}' in line)
-    assert row.index("fb-size") < row.index("fb-format") < row.index("fb-dl")
+    start = js.index("async function browseDir(path)")
+    end = js.index("function pickUploadFile", start)
+    row = js[start:end]
+    assert row.index("fb-size") < row.index("fb-format")
+    assert "data-path=" in row and "data-downloadable=" in row
+    assert "fb-dl" not in row, "download moved to the right-click menu"
     assert ".fb-format" in css
 
 

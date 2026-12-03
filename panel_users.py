@@ -5,6 +5,8 @@
 import collections
 import hmac
 import json
+import os
+import pwd
 import re
 import subprocess
 
@@ -46,7 +48,10 @@ PERMISSIONS = (
     Grant("disk_upload", "bool", None, False, "disk",
           "Upload files", "Copy files from this device into the folder you are viewing."),
     Grant("disk_delete", "bool", None, False, "disk",
-          "Delete files", "Remove files permanently. There is no undo."),
+          "Delete files", "Remove files and folders permanently. There is no undo."),
+    Grant("disk_manage", "bool", None, False, "disk",
+          "Rename, move and copy",
+          "Rename, move, copy and create folders in the file browser."),
 
     Grant("db_read", "bool", None, False, "database",
           "Read tables", "Browse the rows in this panel's tables."),
@@ -262,15 +267,66 @@ def provision_os_account(os_username):
     """Create a login-locked OS account used only as a privilege-drop target
     for restricted terminal sessions: no password, no SSH key, reachable
     only by this process setuid-ing into it after already being root."""
-    if os_account_exists(os_username):
-        return True, ""
-    r = subprocess.run(
-        ["useradd", "-m", "-s", "/bin/bash", os_username],
-        capture_output=True, text=True,
-    )
-    if r.returncode != 0:
-        return False, r.stderr.strip()
+    if not os_account_exists(os_username):
+        r = subprocess.run(
+            ["useradd", "-m", "-s", "/bin/bash", os_username],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            return False, r.stderr.strip()
+    # A home directory can exist before the account does, or be created by a
+    # root process. Either way the staff user must own it, or the terminal
+    # cannot create a single file in their own sandbox.
+    ensure_home_owner(os_username, force=True)
     return True, ""
+
+
+def ensure_home_owner(os_username, force=False):
+    """Make the staff account own its home directory and contents.
+
+    With force=False this is cheap: it only walks when the top-level home is
+    owned by somebody else, which is the normal broken state after an account
+    was created or repaired by root.
+    """
+    try:
+        pw = pwd.getpwnam(os_username)
+    except KeyError:
+        return False
+    home = os.path.realpath(pw.pw_dir or "")
+    if not home or not os.path.isdir(home):
+        return False
+    if not force:
+        try:
+            if os.stat(home).st_uid == pw.pw_uid:
+                return True
+        except OSError:
+            return False
+    for dirpath, dirnames, filenames in os.walk(home, followlinks=False):
+        try:
+            os.chown(dirpath, pw.pw_uid, pw.pw_gid)
+        except OSError:
+            pass
+        for name in dirnames + filenames:
+            full = os.path.join(dirpath, name)
+            try:
+                os.chown(full, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
+            except OSError:
+                pass
+    return True
+
+
+def repair_staff_homes(conn):
+    """Repair homes left root-owned by an older install. Runs at startup."""
+    cur = conn.cursor()
+    cur.execute("SELECT os_username FROM panel_user "
+                "WHERE os_username IS NOT NULL AND os_username <> ''")
+    names = [row[0] for row in cur.fetchall()]
+    cur.close()
+    fixed = 0
+    for name in names:
+        if ensure_home_owner(name):
+            fixed += 1
+    return fixed
 
 
 def deprovision_os_account(os_username):

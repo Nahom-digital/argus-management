@@ -297,7 +297,10 @@ def test_the_network_detail_has_live_per_socket_rates():
                  "pre-update process", "sudo systemctl restart argus-management",
                  "netConnKey", "netOrderedConnections", "_netOrder", "_netRows",
                  "paintNetRow", "dataset.netKey", "buildNetDetailView",
-                 "new connections are added at the bottom", "net-alerts"):
+                 "new connections are added at the bottom", "net-alerts",
+                 "netAssignKeys", "NET_CLOSED_HOLD_MS", "_netClosed",
+                 "netAnchorCapture", "netAnchorRestore", "applyNetFilter",
+                 "toggleNetPause", "aria-pressed", "Closed sockets stay in place"):
         assert text in block, text
     assert "hasOwnProperty.call(c,'bytes_in')" in block
     assert "Live every 2s" not in block
@@ -317,11 +320,41 @@ def test_the_network_detail_has_live_per_socket_rates():
 
     css = (ROOT / "static_mgmt" / "dash.css").read_text(encoding="utf-8")
     for cls in (".net-tools", ".net-filter", ".net-intro",
-                ".net-warn", ".net-warn code", ".net-legend", ".net-rate"):
+                ".net-warn", ".net-warn code", ".net-legend", ".net-rate",
+                ".net-tools-left", ".net-tools-right", ".net-search",
+                ".net-pause", ".net-newchip", ".net-newtag",
+                ".net-row-new", ".net-row-closed", ".net-row-fade"):
         assert cls in css, cls
     assert "font-variant-numeric:tabular-nums" in css
+    assert "overflow-anchor:none" in css
     assert ".net-sampling-sep" not in css
     assert ".net-live" not in css
+
+
+def test_file_browser_actions_are_in_a_right_click_menu():
+    """The row keeps only its name, size and format. Copy, paste, cut,
+    download, rename, delete and properties all live in one context menu, and
+    the server still re-checks every path the menu sends."""
+    js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
+    for text in ("fbOnContextMenu", "fbOpenMenu", "fb-menu", "fbPaste",
+                 "fbDownload", "fbRename", "fbDelete", "fbShowProps", "fbCanCut",
+                 "fbMkdir", "New folder", "/mkdir",
+                 "Copy", "Cut", "Paste", "Download folder (.zip)",
+                 "Rename", "Delete", "Properties", "disk_manage",
+                 "data-deletable", "data-downloadable", "Right-click",
+                 "_fbClip"):
+        assert text in js, text
+    assert "function deleteFile(" not in js, "the old row delete button is gone"
+    assert "class=\"fb-dl\"" not in js, "download moved out of the row"
+
+    css = (ROOT / "static_mgmt" / "dash.css").read_text(encoding="utf-8")
+    for cls in (".fb-menu", ".fb-menu-item", ".fb-menu-sep", ".fb-clip",
+                ".fb-cut", ".fb-hint", ".fb-props-modal", ".fb-props-row"):
+        assert cls in css, cls
+
+    sprite = (ROOT / "static_mgmt" / "sprite.html").read_text(encoding="utf-8")
+    for icon in ("ic-scissors", "ic-clipboard", "ic-info"):
+        assert icon in sprite, icon
 
 
 def test_the_terminal_has_a_fullscreen_toggle():

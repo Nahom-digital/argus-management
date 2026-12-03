@@ -967,11 +967,16 @@ let _netDetailTimer=null, _netDetailBusy=false, _netOnlyEstablished=true;
    text is repainted in place, so a connection you are reading cannot be
    shuffled by an unrelated socket opening or by the first rate sample. */
 let _netOrder=[], _netRows=new Map(), _netRowsEl=null, _netEmptyRow=null;
-let _netTableView='';
+let _netTableView='', _netFilterEmptyRow=null;
+let _netSeq=0, _netClosed=new Map(), _netPaused=false, _netPausedAt='';
+let _netFilter='', _netFilterTimer=null, _netFilterServer=null;
+const NET_CLOSED_HOLD_MS=6000;
 
 function resetNetDetailView(){
-  _netOrder=[]; _netRows.clear();
-  _netRowsEl=null; _netEmptyRow=null; _netTableView='';
+  _netOrder=[]; _netRows.clear(); _netClosed.clear();
+  _netRowsEl=null; _netEmptyRow=null; _netFilterEmptyRow=null; _netTableView='';
+  _netSeq=0; _netPaused=false; _netPausedAt='';
+  if(_netFilterTimer){ clearTimeout(_netFilterTimer); _netFilterTimer=null; }
 }
 const _SRV_TITLES={cpu:'CPU: Top Processes',mem:'Memory: Top Processes',net:'Network: Active Connections',disk:'Disk: File Browser'};
 /* Which grant each drill-down needs. The server refuses without it either way;
@@ -990,8 +995,9 @@ function _mayOpenDetail(kind){
 }
 function _detailCanUpload(kind){
   if(kind!=='disk'||!_mayOpenDetail(kind)) return false;
-  if(_srvDetailServer) return remoteScope(_srvDetailServer,'disk');
-  return !!(window.MGMT_PERMS||{}).disk_upload;
+  const allowed=!!((window.MGMT_PERMS||{}).disk_upload);
+  if(_srvDetailServer) return remoteScope(_srvDetailServer,'disk')&&allowed;
+  return allowed;
 }
 function _detailServerName(){
   if(!_srvDetailServer) return '';
@@ -1021,6 +1027,12 @@ function openRemoteDetail(kind){
 }
 function _openServerDetail(kind){
   stopNetDetailPoll();
+  fbCloseMenu();
+  closeFbProps();
+  if(kind==='net'){
+    const key=_srvDetailServer||'local';
+    if(_netFilterServer!==key){ _netFilter=''; _netFilterServer=key; }
+  }
   if(kind==='disk'){
     const ctx=_srvDetailServer||'local';
     if(_fbContext!==ctx){ _fbPath=''; _fbContext=ctx; }
@@ -1063,6 +1075,8 @@ function applyMetricPermissions(){
 }
 function closeServerDetail(){
   stopNetDetailPoll();
+  fbCloseMenu();
+  closeFbProps();
   $('srv-detail-overlay').classList.remove('open');
   _srvDetailKind=null;
   _srvDetailServer=null;
@@ -1118,30 +1132,51 @@ function fmtRate(n){ return fmtBytes(n)+'/s'; }
 function netConnKey(c){
   return c.key || `${c.proto}|${c.laddr}|${c.raddr}|${c.pid}`;
 }
-/* Keep the order the detail view already had. Only sockets that were not in
-   the previous poll are appended, so a new ephemeral connection cannot insert
-   itself above the row someone is reading. */
-function netOrderedConnections(conns){
-  const byKey=new Map();
+/* Give every socket a sequence number that survives a poll. The base key alone
+   is not enough: a reconnect can reuse an fd, and a new socket must never
+   inherit the row someone is reading. A live row keeps its number; a new
+   socket gets a new one and can only be appended at the bottom. */
+function netAssignKeys(conns){
+  const byBase=new Map();
   for(const c of conns){
     const base=netConnKey(c);
-    let key=base, n=2;
-    while(byKey.has(key)) key=base+'#'+(n++);
-    byKey.set(key,{key:key,conn:c});
+    if(!byBase.has(base)) byBase.set(base,[]);
+    byBase.get(base).push(c);
   }
-  const present=new Set(byKey.keys());
-  _netOrder=_netOrder.filter(k=>present.has(k));
-  const known=new Set(_netOrder);
-  for(const key of byKey.keys()){
-    if(!known.has(key)){ _netOrder.push(key); known.add(key); }
+  const out=[];
+  for(const [base,list] of byBase){
+    const previous=[];
+    for(const key of _netOrder){
+      const tr=_netRows.get(key);
+      if(!tr||tr.dataset.netBase!==base||tr.dataset.closed==='1') continue;
+      previous.push(Number(tr.dataset.netSeq)||0);
+    }
+    list.forEach((c,i)=>{
+      const seq=previous[i]!=null?previous[i]:++_netSeq;
+      out.push({key:base+'~'+seq,base:base,seq:seq,conn:c});
+    });
   }
-  return _netOrder.map(k=>byKey.get(k));
+  return out;
 }
-function netRowState(c){
+/* Keep the order the detail view already had. Closed rows stay in place while
+   their tombstone is visible, and only genuinely new sockets are appended. */
+function netOrderedConnections(items){
+  const byKey=new Map(items.map(item=>[item.key,item]));
+  const present=new Set(byKey.keys());
+  _netOrder=_netOrder.filter(k=>_netRows.has(k)||present.has(k));
+  const known=new Set(_netOrder);
+  for(const item of items){
+    if(!known.has(item.key)){ _netOrder.push(item.key); known.add(item.key); }
+  }
+  return _netOrder.map(k=>byKey.get(k)).filter(Boolean);
+}
+function netRowState(c,closed){
   const isAuth=c.process&&c.process.includes('sshd-auth');
   const isSess=c.process&&c.process.includes('sshd-session');
   let background='',stateCell=esc(c.status),processCell=esc(c.process);
-  if(isAuth){
+  if(closed){
+    stateCell='<span class="net-closed">CLOSED</span>';
+  }else if(isAuth){
     background='color-mix(in srgb, var(--danger) 8%, transparent)';
     stateCell='<span style="color:var(--danger);font-weight:700;">ESTAB</span>';
     processCell='<span style="color:var(--danger);font-weight:600;">sshd-auth</span> <span style="font-size:10px;color:var(--danger);background:color-mix(in srgb, var(--danger) 12%, transparent);border-radius:3px;padding:1px 5px;">TCP only, NOT authenticated</span>';
@@ -1150,19 +1185,20 @@ function netRowState(c){
     stateCell='<span style="color:var(--success);font-weight:700;">ESTAB</span>';
     processCell=`<span style="color:var(--success);font-weight:600;">${esc(c.process)}</span> <span style="font-size:10px;color:var(--success);background:color-mix(in srgb, var(--success) 12%, transparent);border-radius:3px;padding:1px 5px;">SSH authenticated session</span>`;
   }
+  if(!closed) processCell+='<span class="net-newtag">new</span>';
   return {background:background,stateCell:stateCell,processCell:processCell};
 }
-function paintNetRow(tr,c,rateError){
-  const state=netRowState(c);
+function paintNetRow(tr,c,rateError,closed){
+  const state=netRowState(c,closed);
   tr.style.background=state.background;
-  const sig=[c.proto,c.laddr,c.raddr,c.status,c.pid,c.process].join('|');
+  const sig=[c.proto,c.laddr,c.raddr,c.status,c.pid,c.process,closed?'closed':'live'].join('|');
   if(tr.dataset.sig!==sig){
     tr.dataset.sig=sig;
     tr.innerHTML=`<td>${esc(c.proto)}</td><td>${esc(c.laddr)}</td><td><b>${esc(c.raddr)}</b></td>`
-      +`<td>${netRateCell(c,'rate_in','bytes_in',rateError)}</td>`
-      +`<td>${netRateCell(c,'rate_out','bytes_out',rateError)}</td>`
+      +`<td>${netRateCell(c,'rate_in','bytes_in',rateError,closed)}</td>`
+      +`<td>${netRateCell(c,'rate_out','bytes_out',rateError,closed)}</td>`
       +`<td>${state.stateCell}</td><td>${esc(c.pid)}</td><td>${state.processCell}</td>`;
-  }else{
+  }else if(!closed){
     /* Static cells are unchanged. Repaint only the two live numbers, so the
        browser keeps the row, its selection and the reading position. */
     tr.children[3].innerHTML=netRateCell(c,'rate_in','bytes_in',rateError);
@@ -1171,36 +1207,141 @@ function paintNetRow(tr,c,rateError){
 }
 function buildNetDetailView(b,only,staleWarn,warn){
   const intro=only
-    ? 'Showing established TCP connections only. In and Out are live per-socket rates, sampled every second. Rows keep their place; new connections are added at the bottom.'
-    : 'Showing all sockets. In and Out are live per-socket rates for established TCP connections, sampled every second; listeners show a hyphen. Rows keep their place; new connections are added at the bottom.';
-  b.innerHTML=`<div class="net-tools"><label class="net-filter"><input type="checkbox" ${only?'checked':''} onchange="setNetEstablishedOnly(this.checked)"> Established only</label></div>
+    ? 'Showing established TCP connections only. In and Out are live per-socket rates, sampled every second. Rows keep their place; new connections are added at the bottom. Closed sockets stay in place for a few seconds, then fade out.'
+    : 'Showing all sockets. In and Out are live per-socket rates for established TCP connections, sampled every second; listeners show a hyphen. Rows keep their place; new connections are added at the bottom. Closed sockets stay in place for a few seconds, then fade out.';
+  b.innerHTML=`<div class="net-tools">
+      <div class="net-tools-left">
+        <label class="net-filter"><input type="checkbox" ${only?'checked':''} onchange="setNetEstablishedOnly(this.checked)"> Established only</label>
+        <input class="net-search" id="net-search" type="search" autocomplete="off" placeholder="Filter address, port, process" aria-label="Filter connections" value="${escAttr(_netFilter)}" oninput="setNetFilter(this.value)">
+      </div>
+      <div class="net-tools-right">
+        <span class="net-newchip" id="net-newchip" hidden></span>
+        <button class="net-pause" id="net-pause" type="button" onclick="toggleNetPause()" aria-pressed="false">Pause live</button>
+      </div>
+    </div>
     <div id="net-alerts">${staleWarn}${warn}</div>
     <div class="net-intro">${intro}</div>
     <div class="net-legend">Per-socket TCP counters. Loopback traffic can appear on both endpoints. On port 22:
       <span style="color:var(--danger);font-weight:600;">sshd-auth</span> = connected but not authenticated · <span style="color:var(--success);font-weight:600;">sshd-session</span> = authenticated shell.</div>
-    <table><thead><tr><th>Proto</th><th>Local</th><th>Remote IP</th><th title="Bytes received by this socket">↓ In</th><th title="Bytes sent by this socket">↑ Out</th><th>State</th><th>PID</th><th>Process</th></tr></thead>
+    <table class="net-table"><thead><tr><th>Proto</th><th>Local</th><th>Remote IP</th><th title="Bytes received by this socket">↓ In</th><th title="Bytes sent by this socket">↑ Out</th><th>State</th><th>PID</th><th>Process</th></tr></thead>
     <tbody></tbody></table>`;
   _netTableView=`${_srvDetailServer||'local'}|${only?'est':'all'}`;
   _netRowsEl=b.querySelector('tbody');
-  _netOrder=[]; _netRows.clear(); _netEmptyRow=null;
+  _netOrder=[]; _netRows.clear(); _netClosed.clear();
+  _netEmptyRow=null; _netFilterEmptyRow=null;
+  netSyncPauseButton();
+  applyNetFilter();
 }
-function netRateCell(c,field,bytesField,rateError){
+function netRateCell(c,field,bytesField,rateError,closed){
   if(c.status!=='ESTABLISHED') return '<span class="net-rate muted">-</span>';
   if(!Object.prototype.hasOwnProperty.call(c,bytesField))
     return '<span class="net-rate muted" title="The running service has not loaded per-socket counters. Restart argus-management.">-</span>';
   if(c[bytesField]==null) return '<span class="net-rate muted" title="No per-socket byte counters">-</span>';
   const v=c[field];
   if(v==null){
+    if(closed) return '<span class="net-rate muted">-</span>';
     if(rateError) return `<span class="net-rate muted" title="${escAttr(rateError)}">-</span>`;
     return '<span class="net-rate sampling">sampling…</span>';
   }
   const total=`In ${fmtBytes(c.bytes_in)} total · Out ${fmtBytes(c.bytes_out)} total`;
-  return `<span class="net-rate" title="${escAttr(total)}">${esc(fmtRate(v))}</span>`;
+  return `<span class="${closed?'net-rate muted':'net-rate'}" title="${escAttr(total)}">${esc(fmtRate(v))}</span>`;
+}
+function netMatchesFilter(c){
+  if(!_netFilter) return true;
+  const needle=_netFilter.toLowerCase();
+  return [c.proto,c.laddr,c.raddr,c.process,c.pid,c.status]
+    .some(v=>String(v==null?'':v).toLowerCase().includes(needle));
+}
+function applyNetFilter(){
+  if(!_netRowsEl) return;
+  let visible=0;
+  for(const tr of _netRows.values()){
+    const show=netMatchesFilter(tr._lastConn||{});
+    tr.hidden=!show;
+    if(show) visible++;
+  }
+  if(_netRows.size&&!visible&&!_netFilterEmptyRow){
+    _netFilterEmptyRow=document.createElement('tr');
+    _netFilterEmptyRow.innerHTML='<td colspan="8">No connections match that filter.</td>';
+    _netRowsEl.appendChild(_netFilterEmptyRow);
+  }else if((!_netRows.size||visible)&&_netFilterEmptyRow){
+    _netFilterEmptyRow.remove(); _netFilterEmptyRow=null;
+  }
+}
+function setNetFilter(v){
+  _netFilter=String(v||'');
+  if(_netFilterTimer) clearTimeout(_netFilterTimer);
+  _netFilterTimer=setTimeout(applyNetFilter,120);
+}
+function netSyncPauseButton(){
+  const btn=$('net-pause');
+  if(!btn) return;
+  btn.setAttribute('aria-pressed',_netPaused?'true':'false');
+  btn.textContent=_netPaused?'Resume live':'Pause live';
+  let note=$('net-paused-note');
+  if(_netPaused){
+    if(!note){
+      note=document.createElement('span');
+      note.id='net-paused-note'; note.className='net-paused-note';
+      btn.parentNode.insertBefore(note,btn);
+    }
+    note.textContent='Paused at '+_netPausedAt;
+    note.hidden=false;
+  }else if(note){
+    note.hidden=true; note.textContent='';
+  }
+}
+function toggleNetPause(){
+  _netPaused=!_netPaused;
+  _netPausedAt=_netPaused
+    ? new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+    : '';
+  netSyncPauseButton();
+  if(!_netPaused) renderNetDetail(true);
+}
+function netAnchorCapture(){
+  const b=$('srv-detail-body');
+  if(!b||!_netRowsEl) return null;
+  const top=b.getBoundingClientRect().top;
+  for(const key of _netOrder){
+    const tr=_netRows.get(key);
+    if(!tr||tr.hidden) continue;
+    const rect=tr.getBoundingClientRect();
+    if(rect.bottom>top){
+      return {key:key,nextKey:_netOrder[_netOrder.indexOf(key)+1]||'',off:rect.top-top};
+    }
+  }
+  return null;
+}
+function netAnchorRestore(anchor){
+  if(!anchor) return;
+  const b=$('srv-detail-body');
+  if(!b) return;
+  let tr=_netRows.get(anchor.key);
+  if(!tr||tr.hidden) tr=anchor.nextKey?_netRows.get(anchor.nextKey):null;
+  if(!tr) return;
+  const delta=tr.getBoundingClientRect().top-b.getBoundingClientRect().top-anchor.off;
+  if(delta) b.scrollTop+=delta;
+}
+function netSelectionActive(){
+  const sel=window.getSelection&&window.getSelection();
+  const b=$('srv-detail-body');
+  if(!sel||!sel.toString()||!b) return false;
+  return b.contains(sel.anchorNode)||b.contains(sel.focusNode);
+}
+function netUpdateNewChip(){
+  const chip=$('net-newchip');
+  if(!chip) return;
+  const count=_netRowsEl?_netRowsEl.querySelectorAll('.net-row-new').length:0;
+  chip.hidden=!count;
+  chip.textContent=count?`+${count} new`:'';
 }
 async function renderNetDetail(silent){
   if(_srvDetailKind!=='net'||_netDetailBusy) return;
+  if(_netPaused&&silent) return;
   _netDetailBusy=true;
-  const b=$('srv-detail-body'); const oldScroll=b?b.scrollTop:0;
+  const b=$('srv-detail-body');
+  let anchor=null;
   if(!silent){
     resetNetDetailView();
     if(b) b.innerHTML='<div class="empty-state">Reading connections…</div>';
@@ -1225,34 +1366,69 @@ async function renderNetDetail(silent){
       : '';
     const empty=only?'No established connections.':'No connections.';
     const viewKey=`${srv||'local'}|${only?'est':'all'}`;
-    if(!silent || _netTableView!==viewKey || !_netRowsEl || !b.contains(_netRowsEl)){
+    const rebuild=!silent || _netTableView!==viewKey || !_netRowsEl || !b.contains(_netRowsEl);
+    if(rebuild){
       buildNetDetailView(b,only,staleWarn,warn);
     }else{
       const alerts=b.querySelector('#net-alerts');
       if(alerts) alerts.innerHTML=staleWarn+warn;
+      // Capture after the fetch, just before the rows change. Capturing before
+      // the request would restore an offset from a second ago if the user
+      // scrolled while the poll was in flight.
+      anchor=netAnchorCapture();
     }
-    const ordered=netOrderedConnections(conns);
-    const present=new Set(ordered.map(item=>item.key));
+    const items=netAssignKeys(conns);
+    const ordered=netOrderedConnections(items);
+    const live=new Set(items.map(item=>item.key));
+    const now=Date.now();
     for(const [key,tr] of Array.from(_netRows)){
-      if(!present.has(key)){ tr.remove(); _netRows.delete(key); }
+      if(tr.dataset.closed==='1') continue;
+      if(live.has(key)) continue;
+      tr.dataset.closed='1';
+      tr.classList.add('net-row-closed');
+      tr.classList.remove('net-row-new');
+      _netClosed.set(key,now+NET_CLOSED_HOLD_MS);
+      paintNetRow(tr,tr._lastConn||{},d.rate_error,true);
     }
-    if(ordered.length&&_netEmptyRow){ _netEmptyRow.remove(); _netEmptyRow=null; }
+    if(!netSelectionActive()){
+      for(const [key,tr] of Array.from(_netRows)){
+        if(tr.dataset.closed!=='1') continue;
+        if(now<(_netClosed.get(key)||0)) continue;
+        if(tr.dataset.fading!=='1'){
+          tr.dataset.fading='1';
+          tr.classList.add('net-row-fade');
+          _netClosed.set(key,now+400);
+          continue;
+        }
+        tr.remove(); _netRows.delete(key); _netClosed.delete(key);
+        _netOrder=_netOrder.filter(k=>k!==key);
+      }
+    }
     for(const item of ordered){
       let tr=_netRows.get(item.key);
       if(!tr){
         tr=document.createElement('tr');
         tr.dataset.netKey=item.key;
+        tr.dataset.netBase=item.base;
+        tr.dataset.netSeq=String(item.seq);
+        tr.classList.add('net-row-new');
         _netRows.set(item.key,tr);
         _netRowsEl.appendChild(tr);
+        setTimeout(()=>{ tr.classList.remove('net-row-new'); netUpdateNewChip(); },4000);
       }
-      paintNetRow(tr,item.conn,d.rate_error);
+      if(tr.dataset.closed==='1') continue;
+      tr._lastConn=item.conn;
+      paintNetRow(tr,item.conn,d.rate_error,false);
     }
-    if(!ordered.length&&!_netEmptyRow){
+    if(!ordered.length&&!_netEmptyRow&&!_netRows.size){
       _netEmptyRow=document.createElement('tr');
       _netEmptyRow.innerHTML=`<td colspan="8">${empty}</td>`;
       _netRowsEl.appendChild(_netEmptyRow);
     }
-    if(silent) b.scrollTop=oldScroll;
+    if(ordered.length&&_netEmptyRow){ _netEmptyRow.remove(); _netEmptyRow=null; }
+    applyNetFilter();
+    netUpdateNewChip();
+    netAnchorRestore(anchor);
   }catch(e){ if(!silent&&_srvDetailKind==='net'&&b) b.innerHTML=`<div class="empty-state">Failed: ${esc(String(e))}</div>`; }
   finally{ _netDetailBusy=false; }
 }
@@ -1278,6 +1454,323 @@ function fileFormat(e){
   const name=String(e.name==null?'':e.name);
   return fileNameParts(name)[1] || 'No ext';
 }
+/* ---- file browser: right-click actions -----------------------------------
+   One target at a time. The clipboard lives in the page, the server receives
+   only the two paths and checks both again. */
+let _fbClip=null, _fbMenu=null, _fbMenuTarget=null, _fbMenuRow=null;
+function fbServerKey(){ return _srvDetailServer||'local'; }
+function fbCanManage(){
+  const allowed=!!(window.MGMT_PERMS&&MGMT_PERMS.disk_manage);
+  return _srvDetailServer ? remoteScope(_srvDetailServer,'disk')&&allowed : allowed;
+}
+function fbCanDelete(e){
+  if(!e||!e.deletable) return false;
+  const allowed=!!(window.MGMT_PERMS&&MGMT_PERMS.disk_delete);
+  return _srvDetailServer ? remoteScope(_srvDetailServer,'disk')&&allowed : allowed;
+}
+function fbCanDownload(e){
+  if(!e||!e.downloadable) return false;
+  const allowed=!!(window.MGMT_PERMS&&MGMT_PERMS.disk_download);
+  return _srvDetailServer ? remoteScope(_srvDetailServer,'disk')&&allowed : allowed;
+}
+function fbCanCut(e){
+  const allowed=!!(window.MGMT_PERMS&&MGMT_PERMS.disk_manage);
+  if(!e||!e.deletable) return false;
+  return _srvDetailServer ? remoteScope(_srvDetailServer,'disk')&&allowed : allowed;
+}
+function fbClipBar(){
+  if(!_fbClip||_fbClip.server!==fbServerKey()) return '';
+  const cut=_fbClip.mode==='cut';
+  return `<div class="fb-clip"><svg class="ic"><use href="#${cut?'ic-scissors':'ic-copy'}"/></svg>`+
+    `<span>${cut?'Cut':'Copied'} <b>${esc(_fbClip.name)}</b></span>`+
+    `<button class="fb-clip-clear" type="button" onclick="fbClearClip()">Clear</button></div>`;
+}
+function fbClearClip(){
+  _fbClip=null;
+  if(_srvDetailKind==='disk') browseDir(_fbPath);
+}
+function fbSetClip(mode,target){
+  _fbClip={mode:mode,path:target.path,name:target.name,is_dir:target.is_dir,server:fbServerKey()};
+  appToast(mode==='cut'?'Ready to move':'Copied','ok');
+  browseDir(_fbPath);
+}
+function fbEnsureMenu(){
+  if(_fbMenu&&document.body.contains(_fbMenu)) return _fbMenu;
+  _fbMenu=document.createElement('div');
+  _fbMenu.id='fb-menu'; _fbMenu.className='fb-menu';
+  _fbMenu.setAttribute('role','menu'); _fbMenu.hidden=true;
+  _fbMenu.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-action]');
+    if(!btn||btn.disabled) return;
+    e.preventDefault(); e.stopPropagation();
+    const action=btn.dataset.action;
+    const target=_fbMenuTarget;
+    fbCloseMenu();
+    fbRunAction(action,target);
+  });
+  document.body.appendChild(_fbMenu);
+  return _fbMenu;
+}
+function fbMenuBtn(action,label,icon,disabled,danger){
+  return `<button class="fb-menu-item${danger?' danger':''}" type="button" role="menuitem" `+
+    `data-action="${action}"${disabled?' disabled':''}><svg class="ic"><use href="#${icon}"/></svg>`+
+    `<span>${esc(label)}</span></button>`;
+}
+function fbOpenMenu(x,y,target,row){
+  const menu=fbEnsureMenu();
+  const isDir=!!(target&&target.is_dir);
+  const clipHere=_fbClip&&_fbClip.server===fbServerKey();
+  const canManage=target?(fbCanManage()&&!target.is_link):true;
+  let html='';
+  if(target){
+    if(isDir) html+=fbMenuBtn('open','Open','ic-folder');
+    if(isDir) html+=fbMenuBtn('mkdir','New folder inside','ic-plus',!canManage);
+    html+=fbMenuBtn('copy','Copy','ic-copy',!canManage);
+    if(isDir) html+=fbMenuBtn('paste','Paste into this folder','ic-clipboard',!clipHere||!canManage);
+    html+=fbMenuBtn('cut','Cut','ic-scissors',!fbCanCut(target));
+    html+=fbMenuBtn('download',isDir?'Download folder (.zip)':'Download','ic-download',!fbCanDownload(target));
+    html+='<div class="fb-menu-sep"></div>';
+    html+=fbMenuBtn('rename','Rename','ic-pencil',!canManage);
+    html+=fbMenuBtn('delete','Delete','ic-trash-2',!fbCanDelete(target),true);
+    html+='<div class="fb-menu-sep"></div>';
+    html+=fbMenuBtn('props','Properties','ic-info');
+  }else{
+    html+=fbMenuBtn('mkdir','New folder','ic-plus',!fbCanManage());
+    html+=fbMenuBtn('paste','Paste here','ic-clipboard',!clipHere||!fbCanManage());
+    html+=fbMenuBtn('upload','Upload files','ic-upload',!_detailCanUpload('disk'));
+    html+=fbMenuBtn('refresh','Refresh','ic-refresh-cw');
+  }
+  menu.innerHTML=html;
+  _fbMenuTarget=target; _fbMenuRow=row||null;
+  menu.hidden=false;
+  menu.style.left='0px'; menu.style.top='0px';
+  const rect=menu.getBoundingClientRect();
+  menu.style.left=Math.max(8,Math.min(x,window.innerWidth-rect.width-8))+'px';
+  menu.style.top=Math.max(8,Math.min(y,window.innerHeight-rect.height-8))+'px';
+  if(row) row.classList.add('fb-row-menu');
+  const first=menu.querySelector('.fb-menu-item:not([disabled])');
+  if(first) first.focus();
+}
+function fbCloseMenu(){
+  if(_fbMenu) _fbMenu.hidden=true;
+  if(_fbMenuRow) _fbMenuRow.classList.remove('fb-row-menu');
+  _fbMenuRow=null; _fbMenuTarget=null;
+}
+function fbOnContextMenu(ev){
+  if(_srvDetailKind!=='disk') return;
+  const overlay=$('srv-detail-overlay');
+  if(!overlay||!overlay.classList.contains('open')) return;
+  const body=$('srv-detail-body');
+  if(!body||!body.contains(ev.target)) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if(ev.target.closest('.fb-row[data-nav]')){ fbCloseMenu(); return; }
+  const row=ev.target.closest('.fb-row[data-path]');
+  const target=row?{
+    path:row.dataset.path, name:row.dataset.name,
+    is_dir:row.dataset.dir==='1',
+    is_link:row.dataset.link==='1',
+    deletable:row.dataset.deletable==='1',
+    downloadable:row.dataset.downloadable==='1'
+  }:null;
+  fbOpenMenu(ev.clientX,ev.clientY,target,row);
+}
+document.addEventListener('contextmenu',fbOnContextMenu);
+document.addEventListener('click',e=>{
+  if(_fbMenu&&!_fbMenu.hidden&&!e.target.closest('#fb-menu')) fbCloseMenu();
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){ fbCloseMenu(); closeFbProps(); }
+});
+document.addEventListener('scroll',()=>{
+  if(_fbMenu&&!_fbMenu.hidden) fbCloseMenu();
+},true);
+function fbRunAction(action,target){
+  if(action==='open'&&target) return browseDir(target.path);
+  if(action==='refresh') return browseDir(_fbPath);
+  if(action==='upload') return pickUploadFile();
+  if(action==='mkdir') return fbMkdir(target);
+  if(action==='copy'||action==='cut') return fbSetClip(action,target);
+  if(action==='paste') return fbPaste(target&&target.is_dir?target.path:_fbPath);
+  if(action==='download') return fbDownload(target);
+  if(action==='rename') return fbRename(target);
+  if(action==='delete') return fbDelete(target);
+  if(action==='props') return fbShowProps(target);
+}
+async function fbPaste(dest){
+  if(!_fbClip) return;
+  if(_fbClip.server!==fbServerKey()){ appToast('The clipboard belongs to another server.','err'); return; }
+  if(dest===_fbClip.path){ appToast('A folder cannot be pasted into itself.','err'); return; }
+  const srv=_srvDetailServer;
+  const op=_fbClip.mode==='cut'?'move':'copy';
+  const url=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/transfer'
+    : '/api/system/transfer';
+  try{
+    const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:_fbClip.path,dest:dest,mode:op})});
+    if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ appToast(d.detail||d.error||'Paste failed','err'); return; }
+    appToast(op==='move'?'Moved':'Copied','ok');
+    if(op==='move') _fbClip=null;
+    if(_srvDetailServer===srv) browseDir(_fbPath);
+  }catch(e){ appToast('Network error','err'); }
+}
+async function fbMkdir(target){
+  const folder=target&&target.is_dir?target.path:_fbPath;
+  const name=await uiPrompt('New folder','Name for the new folder.','New folder');
+  if(name==null) return;
+  const next=String(name).trim();
+  if(!next) return;
+  if(next.includes('/')||next.includes('\\')){
+    appToast('A name cannot contain a slash.','err'); return;
+  }
+  const srv=_srvDetailServer;
+  const url=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/mkdir'
+    : '/api/system/mkdir';
+  try{
+    const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:folder,name:next})});
+    if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ appToast(d.detail||d.error||'Could not create the folder.','err'); return; }
+    appToast('Folder created','ok');
+    if(_srvDetailServer===srv) browseDir(_fbPath);
+  }catch(e){ appToast('Network error','err'); }
+}
+function fbDownload(target){
+  if(!target) return;
+  const srv=_srvDetailServer;
+  const base=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)
+    : '/api/system';
+  const url=BASE+base+(target.is_dir?'/archive':'/download')+'?path='+encodeURIComponent(target.path);
+  const a=document.createElement('a');
+  a.href=url; a.download=''; a.rel='noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+async function fbRename(target){
+  if(!target) return;
+  const name=await uiPrompt('Rename', 'New name for "'+target.name+'".', target.name);
+  if(name==null) return;
+  const next=String(name).trim();
+  if(!next||next===target.name) return;
+  if(next.includes('/')||next.includes('\\')){
+    appToast('A name cannot contain a slash.','err'); return;
+  }
+  const srv=_srvDetailServer;
+  const url=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/rename'
+    : '/api/system/rename';
+  try{
+    const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:target.path,name:next})});
+    if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ appToast(d.detail||d.error||'Rename failed','err'); return; }
+    if(_fbClip&&_fbClip.path===target.path){
+      const cut=target.path.lastIndexOf('/');
+      _fbClip.path=(cut>=0?target.path.slice(0,cut+1):'')+next;
+      _fbClip.name=next;
+    }
+    appToast('Renamed','ok');
+    if(_srvDetailServer===srv) browseDir(_fbPath);
+  }catch(e){ appToast('Network error','err'); }
+}
+async function fbDelete(target){
+  if(!target) return;
+  const what=target.is_dir?'folder':'file';
+  const msg=target.path+'\n\n'+(target.is_dir?'Everything inside this folder will also be deleted. ':'')+
+    'This cannot be undone.';
+  if(!(await uiConfirm('Delete '+what+'?',msg))) return;
+  const srv=_srvDetailServer;
+  const url=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/delete'
+    : '/api/system/delete';
+  try{
+    const r=await api(url,{method:'DELETE',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:target.path})});
+    if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ appToast(d.detail||d.error||'Delete failed','err'); return; }
+    if(_fbClip&&_fbClip.path===target.path) _fbClip=null;
+    appToast('Deleted','ok');
+    if(_srvDetailServer===srv) browseDir(_fbPath);
+  }catch(e){ appToast('Network error','err'); }
+}
+function fbEnsureProps(){
+  let overlay=$('fb-props-overlay');
+  if(overlay) return overlay;
+  overlay=document.createElement('div');
+  overlay.id='fb-props-overlay'; overlay.className='app-modal-overlay';
+  overlay.setAttribute('aria-hidden','true');
+  overlay.innerHTML=`<div class="app-modal fb-props-modal" role="dialog" aria-modal="true" aria-labelledby="fb-props-title">
+    <div class="app-modal-title" id="fb-props-title">Properties</div>
+    <div class="fb-props-body" id="fb-props-body"></div>
+    <div class="app-modal-btns"><button class="app-modal-btn primary" id="fb-props-close">Close</button></div>
+  </div>`;
+  overlay.addEventListener('click',e=>{ if(e.target===overlay) closeFbProps(); });
+  overlay.querySelector('#fb-props-close').addEventListener('click',closeFbProps);
+  document.body.appendChild(overlay);
+  return overlay;
+}
+function closeFbProps(){
+  const overlay=$('fb-props-overlay');
+  if(overlay){ overlay.classList.remove('open'); overlay.setAttribute('aria-hidden','true'); }
+}
+function fbPropsRow(label,value){
+  return `<div class="fb-props-row"><span>${esc(label)}</span><b>${esc(value==null||value===''?'-':String(value))}</b></div>`;
+}
+async function fbShowProps(target){
+  if(!target) return;
+  const overlay=fbEnsureProps();
+  const body=$('fb-props-body');
+  body.innerHTML='<div class="empty-state">Reading properties…</div>';
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden','false');
+  const srv=_srvDetailServer;
+  const url=srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/properties?path='+encodeURIComponent(target.path)
+    : '/api/system/properties?path='+encodeURIComponent(target.path);
+  try{
+    const r=await api(url);
+    if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ body.innerHTML=`<div class="empty-state">${esc(d.detail||d.error||'Could not read that item.')}</div>`; return; }
+    if(_srvDetailServer!==srv){ closeFbProps(); return; }
+    const cut=d.path?d.path.lastIndexOf('/'):-1;
+    const loc=cut>0?d.path.slice(0,cut):'/';
+    const createdLabel=d.created_source==='changed'?'Created / changed':'Created';
+    if(d.is_dir){
+      const items=`${d.files||0} file${d.files===1?'':'s'}, ${d.dirs||0} folder${d.dirs===1?'':'s'}`;
+      body.innerHTML=`<div class="fb-props-table">
+        ${fbPropsRow('Name',d.name)}
+        ${fbPropsRow('Location',loc)}
+        ${fbPropsRow('Type',d.type)}
+        ${fbPropsRow('Contains',items)}
+        ${fbPropsRow('Size',(d.size_h||'-')+' total')}
+        ${fbPropsRow(createdLabel,d.created_h)}
+        ${fbPropsRow('Modified',d.modified_h)}
+      </div>`+
+        (d.protected?'<div class="fb-props-note">Some actions are blocked for this item.</div>':'')+
+        (d.truncated?'<div class="fb-props-note">The size stops after a very large number of entries.</div>':'')+
+        (d.partial?'<div class="fb-props-note">Some folders could not be read.</div>':'');
+    }else{
+      body.innerHTML=`<div class="fb-props-table">
+        ${fbPropsRow('Name',d.name)}
+        ${fbPropsRow('Location',loc)}
+        ${fbPropsRow('Type',d.type)}
+        ${fbPropsRow('Size',d.size_h)}
+        ${fbPropsRow(createdLabel,d.created_h)}
+        ${fbPropsRow('Modified',d.modified_h)}
+        ${d.is_link?fbPropsRow('Points to',d.link_target):''}
+      </div>`+
+        (d.protected?'<div class="fb-props-note">This item is protected from download and delete.</div>':'');
+    }
+  }catch(e){ body.innerHTML=`<div class="empty-state">Failed: ${esc(String(e))}</div>`; }
+}
 async function browseDir(path){
   const srv=_srvDetailServer;
   _fbPath=path; const b=$('srv-detail-body'); b.innerHTML='<div class="empty-state">Loading folder…</div>';
@@ -1296,35 +1789,21 @@ async function browseDir(path){
         ${d.parent?`<div class="fb-row"><span class="fb-name dir" data-path="${escAttr(d.parent)}" onclick="browseDir(this.dataset.path)">↩ Up</span></div>`:''}`; return;
     }
     _fbPath=d.path;
-    const up=d.parent?`<div class="fb-row"><span class="fb-name dir" data-path="${escAttr(d.parent)}" onclick="browseDir(this.dataset.path)">↩ ..</span></div>`:'';
+    const up=d.parent?`<div class="fb-row" data-nav="1"><span class="fb-name dir" data-path="${escAttr(d.parent)}" onclick="browseDir(this.dataset.path)">↩ ..</span></div>`:'';
     const rows=(d.entries||[]).map(e=>{
       const name=fileBrowserName(e);
       const format=fileFormat(e);
-      const dlHref=srv
-        ? BASE+'/api/merge/server/'+encodeURIComponent(srv)+'/download?path='+encodeURIComponent(e.path)
-        : BASE+'/api/system/download?path='+encodeURIComponent(e.path);
-      const dl=e.is_dir?'':(e.downloadable?`<a class="fb-dl" href="${dlHref}" style="display:inline-flex;align-items:center;gap:4px;"><svg class="ic"><use href="#ic-download"/></svg> Download</a>`:`<span class="fb-locked">protected</span>`);
-      const canDelete=srv
-        ? (remoteScope(srv,'disk')&&!e.is_dir&&e.deletable)
-        : (!!(window.MGMT_PERMS&&MGMT_PERMS.disk_delete)&&!e.is_dir&&e.deletable);
-      const del=canDelete?`<button class="db-action-btn" style="color:var(--danger);" onclick="deleteFile('${escAttr(e.path)}')"><svg class="ic"><use href="#ic-trash-2"/></svg></button>`:'';
-      return `<div class="fb-row">${name}<span class="fb-size">${esc(e.size_h)}</span><span class="fb-format${e.is_dir?' dir':''}">${esc(format)}</span><span class="fb-dl" style="display:inline-flex;gap:8px;align-items:center;">${dl}${del}</span></div>`;
+      const cut=_fbClip&&_fbClip.server===fbServerKey()&&_fbClip.mode==='cut'&&_fbClip.path===e.path;
+      return `<div class="fb-row${cut?' fb-cut':''}" data-path="${escAttr(e.path)}" data-name="${escAttr(e.name)}" `+
+        `data-dir="${e.is_dir?'1':'0'}" data-link="${e.is_link?'1':'0'}" `+
+        `data-deletable="${e.deletable?'1':'0'}" data-downloadable="${e.downloadable?'1':'0'}">${name}`+
+        `<span class="fb-size">${esc(e.size_h||'-')}</span>`+
+        `<span class="fb-format${e.is_dir?' dir':''}">${esc(format)}</span></div>`;
     }).join('');
-    b.innerHTML=`<div class="fb-crumbs">${esc(d.path)}</div>${up}${rows||'<div class="empty-state">Empty folder.</div>'}`;
+    b.innerHTML=`<div class="fb-crumbs">${esc(d.path)}</div>`+
+      `<div class="fb-hint">Right-click a file or folder for more actions.</div>`+
+      fbClipBar()+up+(rows||'<div class="empty-state">Empty folder.</div>');
   }catch(e){ b.innerHTML=`<div class="empty-state">Failed: ${esc(String(e))}</div>`; }
-}
-async function deleteFile(path){
-  if(!(await uiConfirm('Delete this file?', path+'\n\nThis cannot be undone.'))) return;
-  const srv=_srvDetailServer;
-  const url=srv
-    ? '/api/merge/server/'+encodeURIComponent(srv)+'/delete'
-    : '/api/system/delete';
-  try{
-    const r=await api(url,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})});
-    const d=await r.json();
-    if(!r.ok){ appToast(d.error||'Delete failed','err'); return; }
-    appToast('Deleted','ok'); browseDir(_fbPath);
-  }catch(e){ appToast('Network error','err'); }
 }
 function pickUploadFile(){
   const input=$('fb-upload-input');

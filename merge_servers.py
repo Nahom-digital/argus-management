@@ -1587,12 +1587,12 @@ def call_for_user(server, username, role, path, method="GET", body=None,
 # ---------------------------------------------------------------------------
 # Streaming file transfer
 # ---------------------------------------------------------------------------
-def open_download(server, username, role, path, timeout=30):
-    """Open a remote file for streaming. Returns (response, error)."""
+def _open_stream(server, username, role, path, endpoint, timeout=30):
+    """Open a streamed remote file response. Returns (response, error)."""
     scopes = scopes_for(username, role, server)
     if "disk" not in scopes:
         return None, "Not permitted for this server."
-    url = server_url(server, "/api/merge/download?" +
+    url = server_url(server, endpoint + "?" +
                      urllib.parse.urlencode({"path": path}))
     for attempt in (0, 1):
         token = make_server_token(server, subject=username, role=role,
@@ -1627,6 +1627,18 @@ def open_download(server, username, role, path, timeout=30):
             update_server(server["id"], status="down", last_error=message[:500])
             return None, message
     return None, "That server needs its link key refreshed."
+
+
+def open_download(server, username, role, path, timeout=30):
+    """Open a remote file for streaming. Returns (response, error)."""
+    return _open_stream(server, username, role, path, "/api/merge/download",
+                        timeout)
+
+
+def open_archive(server, username, role, path, timeout=300):
+    """Open a remote folder archive for streaming. Returns (response, error)."""
+    return _open_stream(server, username, role, path, "/api/merge/archive",
+                        timeout)
 
 
 def upload_file(server, username, role, folder, name, fileobj, size,

@@ -32,9 +32,9 @@ def _spy_resolver(monkeypatch):
     seen = []
     real = System.resolve_upload
 
-    def spy(path, name, root=None, staff=False):
-        seen.append((path, name, root, staff))
-        return real(path, name, root, staff)
+    def spy(path, name, root=None, staff=False, trusted=False):
+        seen.append((path, name, root, staff, trusted))
+        return real(path, name, root, staff, trusted)
 
     monkeypatch.setattr(System, "resolve_upload", spy)
     return seen
@@ -76,7 +76,7 @@ def test_a_staff_disk_token_cannot_upload_into_a_protected_directory(
                     params={"path": str(guarded), "name": name},
                     content=b"payload")
     assert r.status_code == 403, r.text
-    assert seen == [(str(guarded), name, None, True)]
+    assert seen == [(str(guarded), name, None, True, False)]
     assert not os.path.lexists(os.path.join(str(guarded), name))
 
 
@@ -91,7 +91,7 @@ def test_a_token_without_a_role_is_treated_as_staff(client, monkeypatch,
                     params={"path": str(guarded), "name": name},
                     content=b"payload")
     assert r.status_code == 403, r.text
-    assert seen == [(str(guarded), name, None, True)]
+    assert seen == [(str(guarded), name, None, True, False)]
     assert not os.path.lexists(os.path.join(str(guarded), name))
 
 
@@ -105,7 +105,7 @@ def test_an_admin_token_still_uses_the_unrestricted_upload_policy(
                     params={"path": str(tmp_path), "name": name},
                     content=b"payload")
     assert r.status_code == 200, r.text
-    assert seen == [(str(tmp_path), name, None, False)]
+    assert seen == [(str(tmp_path), name, None, False, True)]
     assert (tmp_path / name).read_bytes() == b"payload"
 
 

@@ -79,7 +79,7 @@ def test_the_linked_download_route_actually_applies_the_blocklist(
 
     async def fake_incoming(request, required_scope=None, purpose="api",
                             allow_pending=False):
-        return {"iss": "pytest", "scopes": ["disk"], "role": "admin"}, None
+        return {"iss": "pytest", "scopes": ["disk"], "role": "staff"}, None
 
     monkeypatch.setattr(panel, "_merge_incoming", fake_incoming)
     with TestClient(panel.app, client=("127.0.0.1", 51061)) as client:

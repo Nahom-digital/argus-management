@@ -37,13 +37,16 @@ import logging
 import subprocess
 import tempfile
 import threading
+import functools
 import ipaddress
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, RedirectResponse,
                                Response, FileResponse, StreamingResponse)
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.background import BackgroundTask
 import uvicorn
 
 import DB
@@ -382,8 +385,9 @@ def _is_https(request: Request) -> bool:
 _MERGE_REMOTE_PATHS = frozenset({
     "/api/merge/handshake", "/api/merge/status", "/api/merge/static",
     "/api/merge/stats", "/api/merge/processes", "/api/merge/connections",
-    "/api/merge/files", "/api/merge/download", "/api/merge/delete",
-    "/api/merge/upload", "/api/merge/unlink",
+    "/api/merge/files", "/api/merge/download", "/api/merge/archive",
+    "/api/merge/properties", "/api/merge/rename", "/api/merge/transfer",
+    "/api/merge/mkdir", "/api/merge/delete", "/api/merge/upload", "/api/merge/unlink",
 })
 
 class _CloudflareOnly(BaseHTTPMiddleware):
@@ -2232,6 +2236,12 @@ async def lifespan(app: FastAPI):
         await DB.run(_prime_epoch_cache)
     except Exception as e:
         logging.error(f"session epoch cache prime failed; failing closed: {e}")
+    # A staff home created or touched by root leaves the account unable to
+    # write in its own sandbox. Repair that once at startup.
+    try:
+        await DB.run(_repair_staff_homes)
+    except Exception as e:
+        logging.warning(f"staff home ownership repair failed: {e}")
     epoch_task = asyncio.create_task(_epoch_refresh_loop())
     merge_task = asyncio.create_task(_merge_status_loop())
     write_log("INFO", "SYSTEM", "Management panel started", actor="system", detail=f"pid={os.getpid()}")
@@ -2907,6 +2917,13 @@ def _resolve_permissions(username: str) -> dict:
     finally:
         DB.release_connection(conn)
 
+def _repair_staff_homes():
+    conn = DB.get_connection()
+    try:
+        return panel_users.repair_staff_homes(conn)
+    finally:
+        DB.release_connection(conn)
+
 async def _current_permissions(request: Request) -> dict:
     username = _admin_name(request)
     if not username:
@@ -2920,6 +2937,16 @@ async def _require(request: Request, check):
     if not check(perms):
         return None, JSONResponse(status_code=403, content={"error": "Not permitted."})
     return perms, None
+
+# File work (a folder copy, an archive build, a recursive size) can take much
+# longer than a DB query. Give it its own small executor, so a few large
+# downloads cannot exhaust the DB pool or the event loop.
+_FS_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="argus-fs")
+
+async def _fs_run(fn, *args, **kwargs):
+    loop = asyncio.get_running_loop()
+    call = fn if not kwargs else functools.partial(fn, **kwargs)
+    return await loop.run_in_executor(_FS_EXECUTOR, call, *args)
 
 def _is_admin(perms):
     return perms.get("role") == "admin"
@@ -2935,6 +2962,30 @@ def _grant(key):
 
 def _can_browse(perms):
     return perms.get("disk_scope", "none") != "none"
+
+def _disk_trusted(perms):
+    """Whether the file blocklists may be skipped for this account.
+
+    The admin owns the machine. A staff member scoped to their own home owns
+    everything inside it. A staff member with the whole filesystem scope and
+    every disk grant has the same full access the admin granted them.
+    """
+    if perms.get("role") == "admin":
+        return True
+    scope = perms.get("disk_scope")
+    if scope == panel_users.DISK_OWN:
+        return True
+    if scope == panel_users.DISK_FULL:
+        return all(perms.get(k) for k in
+                   ("disk_download", "disk_upload", "disk_delete", "disk_manage"))
+    return False
+
+
+def _disk_owner(perms):
+    """The system account that should own files this staff member creates."""
+    if perms.get("disk_scope") == panel_users.DISK_OWN:
+        return perms.get("os_username")
+    return None
 
 def _disk_root(perms):
     """The prefix every requested path must resolve inside, or None when the
@@ -3022,7 +3073,8 @@ async def api_files(request: Request, path: str = ""):
                          "server yet, so there is nothing to browse.",
                 "path": "", "parent": None, "entries": []}
     try:
-        return await DB.run(System.list_dir, path or None, root)
+        return await _fs_run(System.list_dir, path or None, root,
+                             trusted=_disk_trusted(perms))
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -3033,7 +3085,8 @@ async def api_download(request: Request, path: str = ""):
     perms, denied = await _require(request, lambda p: _can_browse(p) and p.get("disk_download"))
     if denied:
         return denied
-    full, reason = System.resolve_download(path, root=_disk_root(perms))
+    full, reason = System.resolve_download(
+        path, root=_disk_root(perms), trusted=_disk_trusted(perms))
     if reason == "not_found":
         return JSONResponse(status_code=404, content={"error": "not found"})
     if reason == "blocked":
@@ -3051,13 +3104,169 @@ async def api_delete_file(request: Request):
         return denied
     body = await _json_body(request)
     path = body.get("path") or ""
-    ok, reason = await DB.run(System.delete_file, path, _disk_root(perms))
+    ok, reason = await _fs_run(
+        System.delete_file, path, _disk_root(perms),
+        perms.get("role") != "admin", trusted=_disk_trusted(perms))
     if not ok:
-        code = 404 if reason == "not_found" else 400 if reason == "is_directory" else 403 if reason == "blocked" else 500
-        return JSONResponse(status_code=code, content={"error": reason or "delete failed"})
-    write_log("ACTION", "SYSTEM", "File deleted", actor=_admin_name(request),
+        return _file_op_error(reason, "Delete failed.")
+    write_log("ACTION", "SYSTEM", "File or folder deleted",
+              actor=_admin_name(request),
               ip=_client_ip(request), target=path[:200])
     return {"status": "ok"}
+
+
+_FILE_OP_ERRORS = {
+    "not_found": "That item no longer exists.",
+    "exists": "A file or folder with that name already exists.",
+    "blocked": "That item is protected and cannot be changed.",
+    "protected_contents": "That folder contains protected files, so it cannot be deleted as a whole.",
+    "bad_name": "That name is not allowed.",
+    "into_self": "A folder cannot be copied or moved into itself.",
+    "not_a_directory": "That is not a folder.",
+    "too_large": "That item is too large for this operation.",
+}
+
+
+def _file_op_error(reason, fallback="The operation failed."):
+    if reason in _FILE_OP_ERRORS:
+        code = {"not_found": 404, "exists": 409, "blocked": 403,
+                "protected_contents": 403, "too_large": 413}.get(reason, 400)
+        return JSONResponse(status_code=code, content={
+            "error": _FILE_OP_ERRORS[reason]})
+    logging.warning(f"file operation failed: {reason}")
+    return JSONResponse(status_code=500, content={
+        "error": fallback, "detail": str(reason)[:200]})
+
+
+@app.post("/api/system/rename")
+async def api_rename_file(request: Request):
+    if not _authed(request):
+        return _need_auth()
+    perms, denied = await _require(
+        request, lambda p: _can_browse(p) and p.get("disk_manage"))
+    if denied:
+        return denied
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    name = body.get("name") or ""
+    ok, reason = await _fs_run(
+        System.rename_path, path, name, _disk_root(perms),
+        perms.get("role") != "admin", trusted=_disk_trusted(perms),
+        owner=_disk_owner(perms))
+    if not ok:
+        return _file_op_error(reason, "Rename failed.")
+    write_log("ACTION", "SYSTEM", "File renamed", actor=_admin_name(request),
+              ip=_client_ip(request), target=path[:200],
+              detail=f"new name={name[:160]}")
+    return {"status": "ok", "name": name}
+
+
+@app.post("/api/system/transfer")
+async def api_transfer_file(request: Request):
+    """Copy or move one item into a folder. The browser only sends paths;
+    both sides are re-checked here against the sandbox and blocklists."""
+    if not _authed(request):
+        return _need_auth()
+    perms, denied = await _require(
+        request, lambda p: _can_browse(p) and p.get("disk_manage"))
+    if denied:
+        return denied
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    dest = body.get("dest") or ""
+    mode = "move" if body.get("mode") == "move" else "copy"
+    ok, reason = await _fs_run(
+        System.transfer_path, path, dest, _disk_root(perms),
+        perms.get("role") != "admin", mode, trusted=_disk_trusted(perms),
+        owner=_disk_owner(perms))
+    if not ok:
+        return _file_op_error(reason, "The operation failed.")
+    write_log("ACTION", "SYSTEM",
+              "File moved" if mode == "move" else "File copied",
+              actor=_admin_name(request), ip=_client_ip(request),
+              target=path[:200], detail=f"to {dest[:160]}")
+    return {"status": "ok", "mode": mode}
+
+
+@app.post("/api/system/mkdir")
+async def api_mkdir(request: Request):
+    """Create one folder inside the folder being viewed."""
+    if not _authed(request):
+        return _need_auth()
+    perms, denied = await _require(
+        request, lambda p: _can_browse(p) and p.get("disk_manage"))
+    if denied:
+        return denied
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    name = body.get("name") or ""
+    ok, reason = await _fs_run(
+        System.mkdir_path, path, name, _disk_root(perms),
+        perms.get("role") != "admin", trusted=_disk_trusted(perms),
+        owner=_disk_owner(perms))
+    if not ok:
+        return _file_op_error(reason, "Could not create the folder.")
+    write_log("ACTION", "SYSTEM", "Folder created", actor=_admin_name(request),
+              ip=_client_ip(request), target=path[:200],
+              detail=f"name={name[:160]}")
+    return {"status": "ok", "name": name}
+
+
+@app.get("/api/system/properties")
+async def api_properties(request: Request, path: str = ""):
+    if not _authed(request):
+        return _need_auth()
+    perms, denied = await _require(request, _can_browse)
+    if denied:
+        return denied
+    info = await _fs_run(System.path_properties, path, _disk_root(perms),
+                         trusted=_disk_trusted(perms))
+    if info.get("error"):
+        return _file_op_error(info["error"], "Could not read that item.")
+    return info
+
+
+@app.get("/api/system/archive")
+async def api_archive(request: Request, path: str = ""):
+    """Download a folder as a zip built on this server."""
+    if not _authed(request):
+        return _need_auth()
+    perms, denied = await _require(
+        request, lambda p: _can_browse(p) and p.get("disk_download"))
+    if denied:
+        return denied
+    tmp, name, reason = await _fs_run(
+        System.build_archive, path, _disk_root(perms),
+        trusted=_disk_trusted(perms))
+    if reason:
+        code = 404 if reason == "not_found" else 413 if reason == "too_large" \
+            else 403 if reason == "blocked" else 400
+        message = ("That item no longer exists." if reason == "not_found" else
+                   "That folder is too large to download as one archive." if reason == "too_large" else
+                   "That item is protected and cannot be downloaded." if reason == "blocked" else
+                   "Could not build the archive.")
+        return JSONResponse(status_code=code, content={"error": message})
+    write_log("ACTION", "SYSTEM", "Folder archived for download",
+              actor=_admin_name(request), ip=_client_ip(request),
+              target=path[:200])
+
+    def chunks():
+        try:
+            while True:
+                data = tmp.read(65536)
+                if not data:
+                    break
+                yield data
+        finally:
+            try:
+                tmp.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        chunks(), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        background=BackgroundTask(tmp.close))
 
 _UPLOAD_ERRORS = {
     "blocked": "Uploads are not allowed in that folder.",
@@ -3091,7 +3300,8 @@ async def api_upload_file(request: Request, path: str = "", name: str = ""):
         return denied
     root = _disk_root(perms)
     directory, dest, reason = System.resolve_upload(
-        path, name, root, staff=perms.get("role") != "admin")
+        path, name, root, staff=perms.get("role") != "admin",
+        trusted=_disk_trusted(perms))
     if reason:
         code = 409 if reason == "exists" else 403 if reason == "blocked" else 400
         return JSONResponse(status_code=code, content={
@@ -3126,7 +3336,7 @@ async def api_upload_file(request: Request, path: str = "", name: str = ""):
                 "error": f"Use a file under {_upload_limit_text()}."})
         owner = (perms.get("os_username")
                  if perms.get("disk_scope") == panel_users.DISK_OWN else None)
-        ok, detail = await DB.run(System.finish_upload, temp_path, dest, owner)
+        ok, detail = await _fs_run(System.finish_upload, temp_path, dest, owner)
         if not ok:
             code = 409 if detail == "exists" else 403 if detail == "blocked" else 500
             return JSONResponse(status_code=code, content={
@@ -3607,7 +3817,9 @@ async def api_merge_files(request: Request, path: str = ""):
         # A linked admin, or a staff member an admin granted disk on this
         # server, gets the whole filesystem. The user-scoped home restriction
         # belongs to accounts on this panel, not to the linked server.
-        return await DB.run(System.list_dir, path or None, None)
+        trusted = data.get("role") == "admin"
+        return await _fs_run(System.list_dir, path or None, None,
+                             trusted=trusted)
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -3617,7 +3829,8 @@ async def api_merge_download(request: Request, path: str = ""):
     data, err = await _merge_incoming(request, required_scope="disk")
     if err:
         return err
-    full, reason = System.resolve_download(path, root=None)
+    full, reason = System.resolve_download(
+        path, root=None, trusted=(data.get("role") == "admin"))
     if reason == "not_found":
         return JSONResponse(status_code=404, content={"error": "not found"})
     if reason == "blocked":
@@ -3629,17 +3842,136 @@ async def api_merge_download(request: Request, path: str = ""):
                         media_type="application/octet-stream")
 
 
+@app.get("/api/merge/archive")
+async def api_merge_archive(request: Request, path: str = ""):
+    data, err = await _merge_incoming(request, required_scope="disk")
+    if err:
+        return err
+    tmp, name, reason = await _fs_run(
+        System.build_archive, path, None,
+        trusted=(data.get("role") == "admin"))
+    if reason:
+        code = 404 if reason == "not_found" else 413 if reason == "too_large" \
+            else 403 if reason == "blocked" else 400
+        message = ("not found" if reason == "not_found" else
+                   "That folder is too large to download as one archive." if reason == "too_large" else
+                   "download blocked" if reason == "blocked" else
+                   "Could not build the archive.")
+        return JSONResponse(status_code=code, content={"error": message})
+    write_log("ACTION", "SYSTEM", "Linked folder download",
+              actor=f"merge:{str(data.get('iss'))[:12]}",
+              ip=_client_ip(request), target=path[:200])
+
+    def chunks():
+        try:
+            while True:
+                data = tmp.read(65536)
+                if not data:
+                    break
+                yield data
+        finally:
+            try:
+                tmp.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        chunks(), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        background=BackgroundTask(tmp.close))
+
+
+@app.get("/api/merge/properties")
+async def api_merge_properties(request: Request, path: str = ""):
+    data, err = await _merge_incoming(request, required_scope="disk")
+    if err:
+        return err
+    info = await _fs_run(
+        System.path_properties, path, None,
+        trusted=(data.get("role") == "admin"))
+    if info.get("error"):
+        return _file_op_error(info["error"], "Could not read that item.")
+    return info
+
+
+@app.post("/api/merge/rename")
+async def api_merge_rename(request: Request):
+    data, err = await _merge_incoming(request, required_scope="disk")
+    if err:
+        return err
+    role = data.get("role") or "staff"
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    name = body.get("name") or ""
+    ok, reason = await _fs_run(
+        System.rename_path, path, name, None, role != "admin",
+        trusted=(role == "admin"))
+    if not ok:
+        return _file_op_error(reason, "Rename failed.")
+    write_log("ACTION", "SYSTEM", "Linked file renamed",
+              actor=f"merge:{str(data.get('iss'))[:12]}",
+              ip=_client_ip(request), target=path[:200],
+              detail=f"new name={name[:160]}")
+    return {"status": "ok", "name": name}
+
+
+@app.post("/api/merge/transfer")
+async def api_merge_transfer(request: Request):
+    data, err = await _merge_incoming(request, required_scope="disk")
+    if err:
+        return err
+    role = data.get("role") or "staff"
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    dest = body.get("dest") or ""
+    mode = "move" if body.get("mode") == "move" else "copy"
+    ok, reason = await _fs_run(
+        System.transfer_path, path, dest, None, role != "admin", mode,
+        trusted=(role == "admin"))
+    if not ok:
+        return _file_op_error(reason, "The operation failed.")
+    write_log("ACTION", "SYSTEM",
+              "Linked file moved" if mode == "move" else "Linked file copied",
+              actor=f"merge:{str(data.get('iss'))[:12]}",
+              ip=_client_ip(request), target=path[:200],
+              detail=f"to {dest[:160]}")
+    return {"status": "ok", "mode": mode}
+
+
+@app.post("/api/merge/mkdir")
+async def api_merge_mkdir(request: Request):
+    data, err = await _merge_incoming(request, required_scope="disk")
+    if err:
+        return err
+    role = data.get("role") or "staff"
+    body = await _json_body(request)
+    path = body.get("path") or ""
+    name = body.get("name") or ""
+    ok, reason = await _fs_run(
+        System.mkdir_path, path, name, None, role != "admin",
+        trusted=(role == "admin"))
+    if not ok:
+        return _file_op_error(reason, "Could not create the folder.")
+    write_log("ACTION", "SYSTEM", "Linked folder created",
+              actor=f"merge:{str(data.get('iss'))[:12]}",
+              ip=_client_ip(request), target=path[:200],
+              detail=f"name={name[:160]}")
+    return {"status": "ok", "name": name}
+
+
 @app.delete("/api/merge/delete")
 async def api_merge_delete(request: Request):
     data, err = await _merge_incoming(request, required_scope="disk")
     if err:
         return err
+    role = data.get("role") or "staff"
     body = await _json_body(request)
     path = body.get("path") or ""
-    ok, reason = await DB.run(System.delete_file, path, None)
+    ok, reason = await _fs_run(
+        System.delete_file, path, None, role != "admin",
+        trusted=(role == "admin"))
     if not ok:
-        code = 404 if reason == "not_found" else 400 if reason == "is_directory" else 403 if reason == "blocked" else 500
-        return JSONResponse(status_code=code, content={"error": reason or "delete failed"})
+        return _file_op_error(reason, "Delete failed.")
     write_log("ACTION", "SYSTEM", "Linked file deleted",
               actor=f"merge:{str(data.get('iss'))[:12]}",
               ip=_client_ip(request), target=path[:200])
@@ -3656,7 +3988,7 @@ async def api_merge_upload(request: Request, path: str = "", name: str = ""):
     # system path. Missing role claims fall back to the restrictive side.
     role = data.get("role") or "staff"
     directory, dest, reason = System.resolve_upload(
-        path, name, None, staff=role != "admin")
+        path, name, None, staff=role != "admin", trusted=(role == "admin"))
     if reason:
         code = 409 if reason == "exists" else 403 if reason == "blocked" else 400
         return JSONResponse(status_code=code, content={
@@ -3683,7 +4015,7 @@ async def api_merge_upload(request: Request, path: str = "", name: str = ""):
                 out.write(chunk)
         if too_large:
             return JSONResponse(status_code=413, content={"error": f"Use a file under {_upload_limit_text()}."})
-        ok, detail = await DB.run(System.finish_upload, temp_path, dest, None)
+        ok, detail = await _fs_run(System.finish_upload, temp_path, dest, None)
         if not ok:
             code = 409 if detail == "exists" else 403 if detail == "blocked" else 500
             return JSONResponse(status_code=code, content={
@@ -3708,7 +4040,8 @@ def _merge_local_uid():
     return merge_servers.ensure_local_identity().get("server_uid", "")
 
 
-async def _merge_access(request: Request, server_id, required=None, admin_only=False):
+async def _merge_access(request: Request, server_id, required=None, admin_only=False,
+                        grant=None):
     perms = await _current_permissions(request)
     if admin_only and perms.get("role") != "admin":
         return None, None, None, JSONResponse(status_code=403, content={"error": "Only an admin can do that."})
@@ -3729,6 +4062,12 @@ async def _merge_access(request: Request, server_id, required=None, admin_only=F
     if required and required not in scopes:
         return None, None, None, JSONResponse(status_code=403, content={
             "error": "You do not have access to that part of the linked server."})
+    if grant and not perms.get(grant):
+        # The link only carries metric scopes, so the local grant is checked
+        # here as well. Holding the disk scope is not enough to delete or write
+        # on the other panel if this account was never given that grant.
+        return None, None, None, JSONResponse(status_code=403, content={
+            "error": "Not permitted."})
     return perms, server, scopes, None
 
 
@@ -3858,22 +4197,25 @@ async def api_merge_remote_files(request: Request, server_id: str, path: str = "
     return data
 
 
-@app.get("/api/merge/server/{server_id}/download")
-async def api_merge_remote_download(request: Request, server_id: str, path: str = ""):
+@app.get("/api/merge/server/{server_id}/properties")
+async def api_merge_remote_properties(request: Request, server_id: str,
+                                      path: str = ""):
     if not _authed(request):
         return _need_auth()
     perms, server, scopes, err = await _merge_access(request, server_id, "disk")
     if err:
         return err
-    resp, error = await DB.run_net(
-        merge_servers.open_download, server, perms.get("username", ""),
-        perms.get("role"), path, 30)
-    if not resp:
-        return JSONResponse(status_code=502, content={"error": error or "That server could not send the file."})
-    headers = {}
-    disp = resp.headers.get("content-disposition")
-    if disp:
-        headers["Content-Disposition"] = disp
+    from urllib.parse import urlencode
+    code, data, msg = await DB.run_net(
+        merge_servers.call_for_user, server, perms.get("username", ""),
+        perms.get("role"), "/api/merge/properties?" + urlencode({"path": path}),
+        "GET", None, None, 30)
+    if code != 200:
+        return _merge_failure(code, data, msg, server)
+    return data
+
+
+def _stream_remote(resp, media_type, headers=None):
     def chunks():
         try:
             while True:
@@ -3886,15 +4228,115 @@ async def api_merge_remote_download(request: Request, server_id: str, path: str 
                 resp.close()
             except Exception:
                 pass
-    return StreamingResponse(chunks(), media_type="application/octet-stream",
-                             headers=headers)
+    return StreamingResponse(chunks(), media_type=media_type, headers=headers or {})
+
+
+@app.get("/api/merge/server/{server_id}/download")
+async def api_merge_remote_download(request: Request, server_id: str, path: str = ""):
+    if not _authed(request):
+        return _need_auth()
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_download")
+    if err:
+        return err
+    resp, error = await DB.run_net(
+        merge_servers.open_download, server, perms.get("username", ""),
+        perms.get("role"), path, 30)
+    if not resp:
+        return JSONResponse(status_code=502, content={"error": error or "That server could not send the file."})
+    headers = {}
+    disp = resp.headers.get("content-disposition")
+    if disp:
+        headers["Content-Disposition"] = disp
+    return _stream_remote(resp, "application/octet-stream", headers)
+
+
+@app.get("/api/merge/server/{server_id}/archive")
+async def api_merge_remote_archive(request: Request, server_id: str, path: str = ""):
+    if not _authed(request):
+        return _need_auth()
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_download")
+    if err:
+        return err
+    resp, error = await DB.run_net(
+        merge_servers.open_archive, server, perms.get("username", ""),
+        perms.get("role"), path, 1800)
+    if not resp:
+        return JSONResponse(status_code=502, content={
+            "error": error or "That server could not build the archive."})
+    headers = {}
+    disp = resp.headers.get("content-disposition")
+    if disp:
+        headers["Content-Disposition"] = disp
+    return _stream_remote(resp, "application/zip", headers)
+
+
+@app.post("/api/merge/server/{server_id}/rename")
+async def api_merge_remote_rename(request: Request, server_id: str):
+    if not _authed(request):
+        return _need_auth()
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_manage")
+    if err:
+        return err
+    body = await _json_body(request)
+    code, data, msg = await DB.run_net(
+        merge_servers.call_for_user, server, perms.get("username", ""),
+        perms.get("role"), "/api/merge/rename", "POST",
+        {"path": body.get("path") or "", "name": body.get("name") or ""},
+        None, 15)
+    if code != 200:
+        return _merge_failure(code, data, msg, server)
+    return data
+
+
+@app.post("/api/merge/server/{server_id}/mkdir")
+async def api_merge_remote_mkdir(request: Request, server_id: str):
+    if not _authed(request):
+        return _need_auth()
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_manage")
+    if err:
+        return err
+    body = await _json_body(request)
+    code, data, msg = await DB.run_net(
+        merge_servers.call_for_user, server, perms.get("username", ""),
+        perms.get("role"), "/api/merge/mkdir", "POST",
+        {"path": body.get("path") or "", "name": body.get("name") or ""},
+        None, 15)
+    if code != 200:
+        return _merge_failure(code, data, msg, server)
+    return data
+
+
+@app.post("/api/merge/server/{server_id}/transfer")
+async def api_merge_remote_transfer(request: Request, server_id: str):
+    if not _authed(request):
+        return _need_auth()
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_manage")
+    if err:
+        return err
+    body = await _json_body(request)
+    mode = "move" if body.get("mode") == "move" else "copy"
+    code, data, msg = await DB.run_net(
+        merge_servers.call_for_user, server, perms.get("username", ""),
+        perms.get("role"), "/api/merge/transfer", "POST",
+        {"path": body.get("path") or "", "dest": body.get("dest") or "",
+         "mode": mode},
+        None, 600)
+    if code != 200:
+        return _merge_failure(code, data, msg, server)
+    return data
 
 
 @app.delete("/api/merge/server/{server_id}/delete")
 async def api_merge_remote_delete(request: Request, server_id: str):
     if not _authed(request):
         return _need_auth()
-    perms, server, scopes, err = await _merge_access(request, server_id, "disk")
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_delete")
     if err:
         return err
     body = await _json_body(request)
@@ -3912,7 +4354,8 @@ async def api_merge_remote_upload(request: Request, server_id: str,
                                   path: str = "", name: str = ""):
     if not _authed(request):
         return _need_auth()
-    perms, server, scopes, err = await _merge_access(request, server_id, "disk")
+    perms, server, scopes, err = await _merge_access(
+        request, server_id, "disk", grant="disk_upload")
     if err:
         return err
     limit = System.MAX_UPLOAD_BYTES
