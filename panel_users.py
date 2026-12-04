@@ -303,7 +303,7 @@ def ensure_home_owner(os_username, force=False):
             return False
     for dirpath, dirnames, filenames in os.walk(home, followlinks=False):
         try:
-            os.chown(dirpath, pw.pw_uid, pw.pw_gid)
+            os.chown(dirpath, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
         except OSError:
             pass
         for name in dirnames + filenames:

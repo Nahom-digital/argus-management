@@ -3322,7 +3322,7 @@ async def api_upload_file(request: Request, path: str = "", name: str = ""):
     total = 0
     too_large = False
     try:
-        with os.fdopen(fd, "wb") as out:
+        with os.fdopen(fd, "wb", closefd=False) as out:
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -3336,7 +3336,7 @@ async def api_upload_file(request: Request, path: str = "", name: str = ""):
                 "error": f"Use a file under {_upload_limit_text()}."})
         owner = (perms.get("os_username")
                  if perms.get("disk_scope") == panel_users.DISK_OWN else None)
-        ok, detail = await _fs_run(System.finish_upload, temp_path, dest, owner)
+        ok, detail = await _fs_run(System.finish_upload, fd, dest, owner)
         if not ok:
             code = 409 if detail == "exists" else 403 if detail == "blocked" else 500
             return JSONResponse(status_code=code, content={
@@ -3347,6 +3347,10 @@ async def api_upload_file(request: Request, path: str = "", name: str = ""):
     finally:
         try:
             os.unlink(temp_path)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
         except OSError:
             pass
     write_log("ACTION", "SYSTEM", "File uploaded", actor=_admin_name(request),
@@ -4004,7 +4008,7 @@ async def api_merge_upload(request: Request, path: str = "", name: str = ""):
     total = 0
     too_large = False
     try:
-        with os.fdopen(fd, "wb") as out:
+        with os.fdopen(fd, "wb", closefd=False) as out:
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -4015,7 +4019,7 @@ async def api_merge_upload(request: Request, path: str = "", name: str = ""):
                 out.write(chunk)
         if too_large:
             return JSONResponse(status_code=413, content={"error": f"Use a file under {_upload_limit_text()}."})
-        ok, detail = await _fs_run(System.finish_upload, temp_path, dest, None)
+        ok, detail = await _fs_run(System.finish_upload, fd, dest, None)
         if not ok:
             code = 409 if detail == "exists" else 403 if detail == "blocked" else 500
             return JSONResponse(status_code=code, content={
@@ -4025,6 +4029,10 @@ async def api_merge_upload(request: Request, path: str = "", name: str = ""):
     finally:
         try:
             os.unlink(temp_path)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
         except OSError:
             pass
     write_log("ACTION", "SYSTEM", "Linked file uploaded",

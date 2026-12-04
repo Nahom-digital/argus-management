@@ -144,9 +144,54 @@ def test_finish_upload_never_overwrites(tmp_path):
     target.write_text("keep", encoding="utf-8")
     staging = tmp_path / ".argus-upload-test"
     staging.write_text("new", encoding="utf-8")
-    ok, reason = System.finish_upload(str(staging), str(target))
+    fd = os.open(str(staging), os.O_RDWR)
+    try:
+        ok, reason = System.finish_upload(fd, str(target))
+    finally:
+        os.close(fd)
     assert ok is False and reason == "exists"
     assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_a_swapped_staging_name_cannot_redirect_the_finish(tmp_path):
+    """The staging file is created inside the uploader's own folder, so they
+    can unlink it and put a symlink to a root-only file in its place while the
+    body streams. finish_upload must follow the fd it wrote, not that name."""
+    sandbox = tmp_path / "home"
+    sandbox.mkdir()
+    secret = tmp_path / "root-only"
+    secret.write_text("root secret", encoding="utf-8")
+    staging = sandbox / ".argus-upload-race"
+    staging.write_text("the real upload", encoding="utf-8")
+    fd = os.open(str(staging), os.O_RDWR)
+    try:
+        # The attacker's swap, after mkstemp and while the body is arriving.
+        os.unlink(str(staging))
+        staging.symlink_to(secret)
+        dest = sandbox / "saved.txt"
+        ok, reason = System.finish_upload(fd, str(dest))
+    finally:
+        os.close(fd)
+    assert ok is True and reason is None, reason
+    assert dest.read_text(encoding="utf-8") == "the real upload"
+    assert secret.read_text(encoding="utf-8") == "root secret"
+
+
+def test_finish_upload_refuses_a_symlink_at_the_destination(tmp_path):
+    sandbox = tmp_path / "home"
+    sandbox.mkdir()
+    secret = tmp_path / "root-only"
+    secret.write_text("root secret", encoding="utf-8")
+    (sandbox / "saved.txt").symlink_to(secret)
+    staging = sandbox / ".argus-upload-test"
+    staging.write_text("new", encoding="utf-8")
+    fd = os.open(str(staging), os.O_RDWR)
+    try:
+        ok, reason = System.finish_upload(fd, str(sandbox / "saved.txt"))
+    finally:
+        os.close(fd)
+    assert ok is False
+    assert secret.read_text(encoding="utf-8") == "root secret"
 
 
 def test_a_staff_upload_cannot_target_root_or_a_system_tree():

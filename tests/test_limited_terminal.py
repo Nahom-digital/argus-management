@@ -79,6 +79,10 @@ def test_the_sandbox_binds_their_home_and_nothing_else_of_anybody_s():
     # What is left is read-only.
     for path in ("/usr", "/etc"):
         assert f"--ro-bind {path} {path}" in joined
+    # The host's loopback is not part of the sandbox either. Without this the
+    # shell can reach the panel on 127.0.0.1 and every root service beside it.
+    assert "--unshare-net" in argv
+    assert "--share-net" not in argv
 
 
 def test_the_shell_profile_is_only_writable_by_root():

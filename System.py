@@ -634,7 +634,9 @@ def terminal_cwd():
 # Two layers answer that. The outer one is bubblewrap: the shell runs in a mount
 # namespace where the filesystem is read-only, /home holds nothing but their own
 # directory, /root and the panel's own files are not there at all, and /tmp is
-# private to the session. The inner one is a `cd` that refuses to leave their
+# private to the session. It also gets its own network namespace, so loopback is
+# not a way back to the panel or to every other service running as root on the
+# host. The inner one is a `cd` that refuses to leave their
 # home, so the boundary is a sentence they can read rather than a directory that
 # turns out to be empty.
 #
@@ -718,6 +720,10 @@ def _jail_command(home, rc_path):
         jail_binary(),
         "--die-with-parent",
         "--unshare-uts", "--unshare-ipc", "--unshare-pid", "--unshare-cgroup-try",
+        # No network namespace of their own means loopback is the host's: the
+        # panel on 127.0.0.1, PostgreSQL, and every other service running as
+        # root. A limited shell has no business reaching any of them.
+        "--unshare-net",
         "--hostname", "argus",
     ]
     for path in _JAIL_SYSTEM:
@@ -1697,29 +1703,62 @@ def resolve_upload(path, name, root=None, staff=False, trusted=False):
     return directory, dest, None
 
 
-def finish_upload(temp_path, dest, owner=None):
-    """Give a completed temporary upload its real name, never overwriting it.
+def finish_upload(fd, dest, owner=None):
+    """Turn the open staging file into dest without following any symlink.
 
-    A staff member's upload into their own home is chowned to their system
-    account before it becomes visible, so it is theirs to manage from their own
-    shell and is not left owned by root. Returns (True, None) or (False, reason).
+    The staging name lives in the folder being uploaded into, which for a
+    staff account is a directory they own: they can unlink it and drop a
+    symlink to /etc/shadow in its place while the body is still streaming.
+    The old code then chmodded, chowned and hard-linked that name as root,
+    which handed them the target. The data is read from the fd opened at
+    mkstemp instead, and the destination is created with O_EXCL|O_NOFOLLOW,
+    so a planted name is never followed. Returns (True, None) or
+    (False, reason).
     """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    created = False
     try:
-        os.chmod(temp_path, 0o644)
+        out = os.open(dest, flags, 0o644)
+        created = True
+    except FileExistsError:
+        return False, "exists"
+    except OSError as e:
+        if getattr(e, "errno", None) == errno.EEXIST:
+            return False, "exists"
+        return False, str(e)
+    try:
         if owner:
             import pwd
             pw = pwd.getpwnam(owner)
-            os.chown(temp_path, pw.pw_uid, pw.pw_gid)
-        os.link(temp_path, dest)
+            os.fchown(out, pw.pw_uid, pw.pw_gid)
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            sent = 0
+            while sent < len(chunk):
+                sent += os.write(out, chunk[sent:])
         return True, None
-    except FileExistsError:
-        return False, "exists"
     except KeyError:
+        if created:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
         return False, "no_owner"
     except OSError as e:
-        if getattr(e, "errno", None) == 17:  # EEXIST
-            return False, "exists"
+        if created:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
         return False, str(e)
+    finally:
+        try:
+            os.close(out)
+        except OSError:
+            pass
 
 
 # --- rename, move, copy, properties and folder archives ----------------------
@@ -1773,17 +1812,43 @@ def _chown_tree(path, owner):
         except OSError:
             pass
         return
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+    # Open the object once and walk from that fd. A staff member owns the
+    # folder these copies land in, so the name can be swapped for a symlink
+    # between the islink test above and the walk; following the path then
+    # would chown whatever it pointed at, as root. O_NOFOLLOW refuses that
+    # and os.fwalk keeps every lookup relative to the directory we opened.
+    try:
+        top = os.open(path, os.O_RDONLY | os.O_NOFOLLOW
+                      | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
         try:
-            os.chown(dirpath, pw.pw_uid, pw.pw_gid)
+            top = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return
+        try:
+            os.fchown(top, pw.pw_uid, pw.pw_gid)
         except OSError:
             pass
-        for name in dirnames + filenames:
-            full = os.path.join(dirpath, name)
-            try:
-                os.chown(full, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
-            except OSError:
-                pass
+        finally:
+            os.close(top)
+        return
+    try:
+        os.fchown(top, pw.pw_uid, pw.pw_gid)
+        for _, dirnames, filenames, dirfd in os.fwalk(
+                ".", dir_fd=top, follow_symlinks=False):
+            for name in dirnames + filenames:
+                try:
+                    os.chown(name, pw.pw_uid, pw.pw_gid,
+                             dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(top)
+        except OSError:
+            pass
 
 
 def resolve_rename(path, name, root=None, staff=False, trusted=False):

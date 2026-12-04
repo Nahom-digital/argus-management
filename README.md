@@ -134,7 +134,9 @@ unlock.
   A "restricted" terminal grant provisions a real, unprivileged OS account
   (`useradd`, no password, no SSH key) that the panel drops privileges into
   before spawning that user's shell, so their terminal can never reach anything
-  the admin's can. Granting "their own files" disk access provisions the same
+  the admin's can. The shell also runs in its own network namespace, so loopback
+  is not a route back to the panel or to any other service on the host.
+  Granting "their own files" disk access provisions the same
   account, so there is a home directory to confine file browsing to.
 - **Server Configuration.** The host/port this panel binds to, and SSH access
   to the box: generate an ed25519 keypair (the public half is added to root's
