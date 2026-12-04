@@ -51,6 +51,7 @@ import uvicorn
 
 import DB
 import System
+import fan_control
 import recovery
 import panel_users
 import ssh_vault
@@ -3033,6 +3034,97 @@ async def api_stats(request: Request):
         return System.live_stats()
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
+
+# ---- fan control (fan_control.py) ----
+# Reading the fan list is open to every signed-in account. Changing a fan
+# speed or restarting one is a hardware action, so it needs the fan_control
+# grant. Preparing the ThinkPad driver touches the kernel module, which stays
+# with the admin.
+@app.get("/api/system/fans")
+async def api_fans(request: Request):
+    if not _authed(request):
+        return _need_auth()
+    try:
+        perms = await _current_permissions(request)
+        data = await asyncio.to_thread(fan_control.fans)
+        temp = await asyncio.to_thread(System.cpu_temp)
+        data["temp_c"] = round(temp["c"], 1) if temp else None
+        data["can_control"] = bool(perms.get("fan_control"))
+        data["can_prepare"] = _is_admin(perms)
+        return data
+    except Exception:
+        logging.exception("fan discovery failed")
+        return JSONResponse(status_code=500, content={"error": "Could not read the fans."})
+
+
+@app.post("/api/system/fans/prepare")
+async def api_fans_prepare(request: Request):
+    if not _authed(request):
+        return _need_auth()
+    _, denied = await _require(request, _is_admin)
+    if denied:
+        return denied
+    try:
+        result = await asyncio.to_thread(fan_control.prepare_thinkpad)
+    except fan_control.FanError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    except Exception:
+        logging.exception("enabling fan control failed")
+        return JSONResponse(status_code=500,
+                            content={"ok": False, "error": "Could not enable fan control."})
+    write_log("ACTION" if result.get("ok") else "ERROR", "FAN",
+              "Enable fan control", actor=_admin_name(request),
+              ip=_client_ip(request), detail=result.get("message", ""))
+    return result
+
+
+@app.post("/api/system/fans/{fan_id}/mode")
+async def api_fan_mode(request: Request, fan_id: str):
+    if not _authed(request):
+        return _need_auth()
+    _, denied = await _require(request, _grant("fan_control"))
+    if denied:
+        return denied
+    body = await _json_body(request)
+    mode = str(body.get("mode", "")).lower()
+    if mode not in ("auto", "manual"):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "error": "Mode must be auto or manual."})
+    try:
+        fan = await asyncio.to_thread(fan_control.set_mode, fan_id, mode,
+                                      body.get("duty"))
+    except fan_control.FanError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    except Exception:
+        logging.exception("setting fan mode failed")
+        return JSONResponse(status_code=500,
+                            content={"ok": False, "error": "Could not change the fan speed."})
+    write_log("ACTION", "FAN", "Set fan mode", actor=_admin_name(request),
+              ip=_client_ip(request), target=fan.get("label", fan_id),
+              detail=f"{mode} {body.get('duty', '')}".strip())
+    return {"ok": True, "fan": fan}
+
+
+@app.post("/api/system/fans/{fan_id}/restart")
+async def api_fan_restart(request: Request, fan_id: str):
+    if not _authed(request):
+        return _need_auth()
+    _, denied = await _require(request, _grant("fan_control"))
+    if denied:
+        return denied
+    try:
+        result = await asyncio.to_thread(fan_control.restart, fan_id)
+    except fan_control.FanError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    except Exception:
+        logging.exception("restarting fan failed")
+        return JSONResponse(status_code=500,
+                            content={"ok": False, "error": "Could not restart the fan."})
+    write_log("ACTION" if result.get("spinning") else "ERROR", "FAN",
+              "Restart fan", actor=_admin_name(request), ip=_client_ip(request),
+              target=result.get("fan", {}).get("label", fan_id),
+              detail=f"rpm {result.get('rpm_before')} -> {result.get('rpm_after')}")
+    return result
 
 @app.get("/api/system/processes")
 async def api_processes(request: Request, by: str = "cpu"):

@@ -160,6 +160,7 @@ function toggleTheme(){ const dark=document.documentElement.getAttribute('data-t
 let CURRENT='server';
 function switchSection(name){
   CURRENT=name;
+  if(name!=='server') fanClose();
   document.querySelectorAll('[data-pane]').forEach(p=>p.classList.toggle('visible', p.dataset.pane===name));
   document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active', b.dataset.nav===name));
   document.querySelectorAll('.mtab').forEach(b=>b.classList.toggle('active', b.dataset.nav===name));
@@ -635,7 +636,7 @@ async function loadRemoteStatic(){
     if(!r.ok){ showRemoteDown(d.error||'That server is unreachable.', d.server_status); return; }
     const active=document.activeElement;
     if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ remoteStaticLoaded=true; return; }
-    grid.innerHTML=renderDeviceInfo(d);
+    grid.innerHTML=renderDeviceInfo(d,{fanControl:false});
     remoteStaticLoaded=true;
     showRemoteUp();
   }catch(e){}
@@ -762,7 +763,14 @@ function devFact(label,value,opt){
   const val='dev-fact-value'+(opt.mono?' mono':'')+(opt.valueClass?' '+opt.valueClass:'');
   const title=opt.title?` title="${escAttr(opt.title)}"`:'';
   const note=opt.noteHtml!=null?`<div class="dev-fact-note">${opt.noteHtml}</div>`:(opt.note?`<div class="dev-fact-note">${esc(opt.note)}</div>`:'');
-  return `<div class="${cls}"><div class="dev-fact-label">${esc(label)}</div><div class="${val}"${title}>${esc(value==null||value===''?'n/a':value)}</div>${note}</div>`;
+  const icon=opt.icon?`<svg class="ic" aria-hidden="true"><use href="#${escAttr(opt.icon)}"/></svg>`:'';
+  const inner=`<div class="dev-fact-label">${icon}${esc(label)}</div><div class="${val}"${title}>${esc(value==null||value===''?'n/a':value)}</div>${note}`;
+  if(opt.tag==='button'){
+    const id=opt.id?` id="${escAttr(opt.id)}"`:'';
+    const attrs=opt.attrs?' '+opt.attrs:'';
+    return `<button type="button" class="${cls} dev-fact-btn"${id}${title}${attrs}>${inner}</button>`;
+  }
+  return `<div class="${cls}">${inner}</div>`;
 }
 function devIp(kind,value,note,icon,label,fallback){
   const has=!!value;
@@ -774,8 +782,8 @@ function devIp(kind,value,note,icon,label,fallback){
 /* Group the static facts by the questions people actually ask: what is this
    box, what is inside it, how does it reach the network, and what is it
    running. The old flat grid gave every answer the same visual weight. */
-function renderDeviceInfo(d){
-  d=d||{};
+function renderDeviceInfo(d,opts){
+  d=d||{}; opts=opts||{};
   const temp=d.cpu_temp_c!=null?Number(d.cpu_temp_c):null;
   const hasTemp=temp!=null&&isFinite(temp);
   const tempText=hasTemp?temp.toFixed(0)+'°C':'No sensor';
@@ -819,7 +827,7 @@ function renderDeviceInfo(d){
         ${devFact('Memory',d.ram_total_h||'n/a',{mono:true})}
         ${devFact('Disk',d.disk_total_h||'n/a',{mono:true})}
         ${devFact('Temperature',tempText,{mono:true,valueClass:tempClass,note:tempNote,title:hasTemp?'CPU temperature':'No temperature sensor reported'})}
-        ${devFact('Fan',fan.value,{mono:true,note:fan.note,title:fan.title,valueClass:fan.value==='No sensor'||fan.value==='Not reported'?'muted':''})}
+        ${devFact('Fan',fan.value,{mono:true,note:fan.note,icon:'ic-gauge',title:fan.title+(opts.fanControl===false?'':' Click to open fan control.'),valueClass:fan.value==='No sensor'||fan.value==='Not reported'?'muted':'',tag:opts.fanControl===false?undefined:'button',id:opts.fanControl===false?undefined:'dev-fan-tile',attrs:opts.fanControl===false?undefined:'aria-haspopup="dialog" aria-expanded="false" onclick="fanOpen()" aria-label="Open fan control"'})}
         ${devFact('Cores',coreText,{mono:true,extraClass:'cores'})}
         ${devFact('Max clock',clock||'n/a',{mono:true,extraClass:'clock'})}
         ${devFact('Battery',battText,{wide:true,mono:true,valueClass:battClass,note:battNote,title:d.battery?'Battery charge and state':'No battery reported by this machine'})}
@@ -849,6 +857,350 @@ function renderDeviceInfo(d){
     </section>`;
   return hero+`<div class="dev-groups">${hardware}${network}${system}</div>`;
 }
+/* ================= FAN CONTROL ================= */
+let _fanState=null, _fanPrev=null, _fanSig='', _fanTimer=null;
+let _fanDragging=false, _fanPreparing=false, _fanLastFocus=null;
+let _fanPending={}, _fanDebounce={}, _fanRestarting={}, _fanSlideRelease=null, _fanAlertKey='', _fanSpokenKey='';
+
+function _fanCardEl(id){
+  const list=$('fan-list'); if(!list) return null;
+  const safe=(window.CSS&&CSS.escape)?CSS.escape(String(id)):String(id).replace(/["\\]/g,'\\$&');
+  return list.querySelector('.fan-card[data-fan-id="'+safe+'"]');
+}
+function _fanError(id,msg){
+  const el=Array.from(document.querySelectorAll('[data-fan-err]')).find(e=>e.getAttribute('data-fan-err')===String(id));
+  if(!el) return;
+  el.textContent=msg||'';
+  el.hidden=!msg;
+}
+function _fanRpmValue(f){
+  if(f.rpm==null) return f.fault?'Not reported':'n/a';
+  const n=Number(f.rpm);
+  return isFinite(n)?n.toLocaleString():String(f.rpm);
+}
+function _fanRpmHTML(f){
+  return esc(_fanRpmValue(f))+(f.rpm==null?'':'<span class="fan-unit">RPM</span>');
+}
+function _fanPill(f){
+  if(f.fault) return {text:'Sensor fault',cls:'dev-state-hot'};
+  if(f.stalled&&(f.mode==='manual'||f.mode==='full')) return {text:'Stalled',cls:'dev-state-hot'};
+  if(f.mode==='auto') return {text:'Auto',cls:'dev-state-cool'};
+  if(f.mode==='manual') return {text:'Manual',cls:'dev-state-warm'};
+  if(f.mode==='full') return {text:'Full speed',cls:''};
+  return {text:'Unknown',cls:''};
+}
+function _fanDutyText(f){
+  if(f.mode==='auto') return 'Automatic';
+  if(f.mode==='full') return 'Full speed';
+  if(f.mode==='manual'&&f.duty!=null) return Math.round(Number(f.duty))+'% manual';
+  return 'Speed unknown';
+}
+function _fanSliderDuty(f){
+  const n=Number(f.duty);
+  return isFinite(n)?Math.max(20,Math.min(100,Math.round(n))):50;
+}
+function _fanPercent(f){
+  let n=f.percent!=null?Number(f.percent):(f.mode==='manual'?Number(f.duty):0);
+  if(!isFinite(n)) n=0;
+  return Math.max(0,Math.min(100,n));
+}
+function _fanStallText(f){
+  if(f.fault) return f.error||'The fan sensor reports no speed.';
+  return 'This fan is not spinning. Restart it to try again.';
+}
+function _fanSliderNote(f){
+  if(f.mode==='unknown') return 'This driver does not report the current mode.';
+  if(f.mode==='manual') return 'Lowest setting is 20% so the fan keeps running.';
+  return 'The driver sets the speed. Switch to Manual to take over.';
+}
+function _fanBannerHTML(d){
+  const driver=d.driver||{};
+  if(driver.control_enabled===false){
+    const fix=d.can_prepare
+      ?'<button type="button" class="db-action-btn" onclick="fanPrepare(this)">Enable fan control</button>'
+      :'<div class="fan-note">An administrator can enable it in the kernel driver.</div>';
+    const who=driver.name==='thinkpad_acpi'?'ThinkPad fan control':'Fan control';
+    return `<div class="fan-banner is-warn"><svg class="ic"><use href="#ic-triangle-alert"/></svg><div class="fan-banner-copy"><div class="fan-banner-title">${who} is off in the kernel driver.</div><div>${esc(driver.reason||'The driver can read the fans but not set them.')}</div>${fix}</div></div>`;
+  }
+  if(!d.can_control){
+    return '<div class="fan-banner is-info"><svg class="ic"><use href="#ic-info"/></svg><div class="fan-banner-copy"><div class="fan-banner-title">View only</div><div>You need the fan control permission to change fan speeds.</div></div></div>';
+  }
+  return '';
+}
+function _fanCanUse(f,d){
+  if(!d.can_control||!f.controllable) return false;
+  return !((f.chip||'').toLowerCase()==='thinkpad'&&d.driver&&d.driver.control_enabled===false);
+}
+function _fanCard(f,i,d){
+  const can=_fanCanUse(f,d);
+  const pill=_fanPill(f);
+  const duty=_fanSliderDuty(f);
+  const pct=_fanPercent(f);
+  const chip=(f.chip&&f.chip!==f.label)?`<span class="dev-tag">${esc(f.chip)}</span>`:'';
+  const stalled=!!(f.rpm===0||f.fault);
+  const sliderVal=f.mode==='manual'?(duty+'%'):(f.mode==='auto'?'Auto':(f.mode==='full'?'Full':(duty+'%')));
+  const sliderNote=_fanSliderNote(f);
+  const busy=!!_fanRestarting[f.id];
+  const controls=can?`
+    <div class="fan-modes" role="group" aria-label="Speed mode for ${escAttr(f.label||'fan')}">
+      <button type="button" class="fan-seg" data-mode="auto" aria-pressed="${f.mode==='auto'?'true':'false'}" onclick="fanMode(this)">Auto</button>
+      <button type="button" class="fan-seg" data-mode="manual" aria-pressed="${f.mode==='manual'?'true':'false'}" onclick="fanMode(this)">Manual</button>
+    </div>
+    <div class="fan-slider-row">
+      <label class="fan-slider-label" for="fan-range-${i}">Manual duty</label>
+      <output class="fan-slider-val" id="fan-range-val-${i}" for="fan-range-${i}">${sliderVal}</output>
+      <input class="fan-range" id="fan-range-${i}" type="range" min="20" max="100" step="1" value="${duty}" data-fan-id="${escAttr(f.id)}" aria-label="Manual speed for ${escAttr(f.label||'fan')}" ${f.mode==='manual'?'':'disabled'} oninput="fanSlider(this)" onchange="fanSliderDone(this)" onpointerdown="fanSlider(this)" onpointerup="fanSliderDone(this)">
+      <p class="fan-slider-note">${sliderNote}</p>
+    </div>
+    <div class="fan-actions">
+      <button type="button" class="db-action-btn fan-restart${(f.stalled&&f.mode!=='auto')?' is-loud':''}" ${busy?'disabled':''} onclick="fanRestart('${escAttr(f.id)}')"><svg class="ic"><use href="#${busy?'ic-refresh-cw':'ic-rotate-cw'}"/></svg>${busy?'Restarting…':'Restart fan'}</button>
+      <span class="fan-err" data-fan-err="${escAttr(f.id)}" hidden></span>
+    </div>`:'';
+  const readOnly=(!can&&f.controllable===false&&d.driver&&d.driver.control_enabled!==false)
+    ?'<div class="fan-note">Read only. This sensor has no separate speed control.</div>':'';
+  return `<article class="fan-card" data-fan-id="${escAttr(f.id)}">
+    <div class="fan-card-head">
+      <div class="fan-name">${esc(f.label||'Fan')}${chip}</div>
+      <span class="dev-pill fan-mode-pill ${pill.cls}">${esc(pill.text)}</span>
+    </div>
+    <div class="fan-readout">
+      <div class="fan-rpm${f.rpm==null?' muted':''}">${_fanRpmHTML(f)}</div>
+      <div class="fan-side"><div class="fan-duty">${esc(_fanDutyText(f))}</div><div class="fan-note">${esc(f.percent!=null?f.percent+'% of max':'')}</div></div>
+    </div>
+    <div class="fan-bar"><span class="fan-bar-fill${f.stalled?' is-hot':(f.mode==='auto'?' is-auto':'')}" style="transform:scaleX(${(pct/100).toFixed(4)})"></span></div>
+    <div class="fan-stall"${stalled?'':' hidden'}><svg class="ic"><use href="#ic-triangle-alert"/></svg><span>${esc(stalled?_fanStallText(f):'')}</span></div>
+    ${controls}${readOnly}
+  </article>`;
+}
+function _fanAnnounce(d){
+  const fans=d.fans||[];
+  const key=fans.map(f=>f.id+':'+(f.fault?'fault':(f.stalled?'stalled':'ok'))).join('|');
+  _fanAlertKey=key;
+  if(key===_fanSpokenKey) return;
+  _fanSpokenKey=key;
+  const el=$('fan-sr'); if(!el) return;
+  const issues=fans.filter(f=>f.fault||f.stalled);
+  el.textContent=issues.length?issues.map(f=>(f.label||'fan')+': '+_fanStallText(f)).join('. '):'All fans are answering.';
+}
+function _fanRender(d){
+  const list=$('fan-list'); if(!list) return;
+  const fans=d.fans||[];
+  const bits=[fans.length+(fans.length===1?' fan':' fans')];
+  if(d.temp_c!=null) bits.push('CPU '+Math.round(Number(d.temp_c))+'°C');
+  if(d.driver&&d.driver.name) bits.push(d.driver.name);
+  const sub=$('fan-sub'); if(sub) sub.textContent=bits.join(' · ');
+  const banner=$('fan-banner');
+  if(banner){ const html=_fanBannerHTML(d); banner.innerHTML=html; banner.hidden=!html; }
+  list.innerHTML=fans.length?fans.map((f,i)=>_fanCard(f,i,d)).join(''):'<div class="empty-state">This machine reports no fans.</div>';
+  const foot=$('fan-foot-note'); if(foot) foot.textContent=fans.length?'Switching to Auto hands the fan back to the driver.':'Fan sensors are not published by this machine.';
+  _fanPrev=d;
+  _fanAnnounce(d);
+}
+function _fanPatch(d){
+  const prev=_fanPrev||{};
+  const wasDriver=(prev.driver&&prev.driver.control_enabled)!==false;
+  const isDriver=(d.driver&&d.driver.control_enabled)!==false;
+  if(d.can_control!==prev.can_control||wasDriver!==isDriver){ _fanRender(d); return; }
+  const fans=d.fans||[];
+  const bits=[fans.length+(fans.length===1?' fan':' fans')];
+  if(d.temp_c!=null) bits.push('CPU '+Math.round(Number(d.temp_c))+'°C');
+  if(d.driver&&d.driver.name) bits.push(d.driver.name);
+  const sub=$('fan-sub'); if(sub) sub.textContent=bits.join(' · ');
+  fans.forEach((f,i)=>{
+    const card=_fanCardEl(f.id);
+    if(!card){ _fanRender(d); return; }
+    const rpm=card.querySelector('.fan-rpm');
+    if(rpm){ rpm.innerHTML=_fanRpmHTML(f); rpm.classList.toggle('muted',f.rpm==null); }
+    const duty=card.querySelector('.fan-duty'); if(duty) duty.textContent=_fanDutyText(f);
+    const note=card.querySelector('.fan-side .fan-note'); if(note) note.textContent=f.percent!=null?f.percent+'% of max':'';
+    const pill=card.querySelector('.fan-mode-pill');
+    if(pill){ const p=_fanPill(f); pill.textContent=p.text; pill.className='dev-pill fan-mode-pill '+p.cls; }
+    const fill=card.querySelector('.fan-bar-fill');
+    if(fill){ fill.style.transform='scaleX('+(_fanPercent(f)/100).toFixed(4)+')'; fill.classList.toggle('is-hot',!!f.stalled); fill.classList.toggle('is-auto',f.mode==='auto'&&!f.stalled); }
+    const stall=card.querySelector('.fan-stall');
+    if(stall){ const show=!!(f.rpm===0||f.fault); stall.hidden=!show; const span=stall.querySelector('span'); if(span) span.textContent=show?_fanStallText(f):''; }
+    card.querySelectorAll('.fan-seg').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===f.mode?'true':'false'));
+    const range=card.querySelector('.fan-range');
+    if(range){
+      range.disabled=f.mode!=='manual';
+      if(!_fanDragging) range.value=_fanSliderDuty(f);
+      const out=card.querySelector('.fan-slider-val');
+      if(out) out.textContent=f.mode==='manual'?(_fanSliderDuty(f)+'%'):(f.mode==='auto'?'Auto':(f.mode==='full'?'Full':(_fanSliderDuty(f)+'%')));
+    }
+    const sNote=card.querySelector('.fan-slider-note');
+    if(sNote) sNote.textContent=_fanSliderNote(f);
+    const restart=card.querySelector('.fan-restart');
+    if(restart&&!_fanRestarting[f.id]){
+      restart.disabled=false;
+      restart.innerHTML='<svg class="ic"><use href="#ic-rotate-cw"/></svg>Restart fan';
+      restart.classList.toggle('is-loud',!!(f.stalled&&f.mode!=='auto'));
+    }
+  });
+  _fanPrev=d;
+  _fanAnnounce(d);
+}
+async function _fanFetch(){
+  const overlay=$('fan-overlay');
+  if(!overlay||!overlay.classList.contains('open')||document.hidden) return;
+  if(_fanDragging||_fanPreparing||Object.keys(_fanPending).length) return;
+  try{
+    const r=await api('/api/system/fans'); if(!r||!r.ok) return;
+    const d=await r.json(); if(!d||!Array.isArray(d.fans)) return;
+    const sig=d.fans.map(f=>f.id+':'+(f.controllable?'1':'0')).join('|');
+    _fanState=d;
+    if(!_fanPrev||sig!==_fanSig){ _fanSig=sig; _fanRender(d); }
+    else _fanPatch(d);
+    const up=$('fan-updated'); if(up) up.textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  }catch(e){}
+}
+function fanSyncTile(){
+  const tile=$('dev-fan-tile'); if(!tile) return;
+  const overlay=$('fan-overlay');
+  tile.setAttribute('aria-expanded',overlay&&overlay.classList.contains('open')?'true':'false');
+}
+function _fanKeydown(e){
+  const overlay=$('fan-overlay');
+  if(!overlay||!overlay.classList.contains('open')) return;
+  const dialog=$('app-dialog'); if(dialog&&dialog.classList.contains('open')) return;
+  if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); fanClose(); return; }
+  if(e.key!=='Tab') return;
+  const modal=$('fan-modal'); if(!modal) return;
+  const items=Array.from(modal.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')).filter(el=>!el.hidden&&el.getClientRects().length);
+  if(!items.length) return;
+  const first=items[0], last=items[items.length-1];
+  if(e.shiftKey&&document.activeElement===first){ e.preventDefault(); last.focus(); }
+  else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
+}
+function fanOpen(){
+  if(typeof _srvActive!=='undefined'&&_srvActive!=='local'){ appToast('Fan control is local to this panel.','info'); return; }
+  let overlay=$('fan-overlay');
+  if(!overlay){
+    overlay=document.createElement('div');
+    overlay.id='fan-overlay';
+    overlay.className='app-modal-overlay fan-overlay';
+    overlay.setAttribute('aria-hidden','true');
+    overlay.innerHTML=`<div id="fan-modal" class="app-modal fan-modal" role="dialog" aria-modal="true" aria-labelledby="fan-title" aria-describedby="fan-sub" tabindex="-1">
+      <div class="fan-head">
+        <div class="fan-head-copy">
+          <h2 id="fan-title" class="app-modal-title fan-title"><svg class="ic"><use href="#ic-gauge"/></svg>Fan control</h2>
+          <p id="fan-sub" class="fan-sub">Reading fans&hellip;</p>
+        </div>
+        <div class="fan-head-actions">
+          <span class="dev-pill fan-live"><span class="status-dot on"></span>Live</span>
+          <button type="button" class="db-action-btn fan-close" id="fan-close" aria-label="Close fan control"><svg class="ic"><use href="#ic-x"/></svg>Close</button>
+        </div>
+      </div>
+      <div class="fan-banner" id="fan-banner" hidden></div>
+      <div class="fan-list" id="fan-list" aria-label="Fans"><div class="empty-state">Reading fans&hellip;</div></div>
+      <div class="fan-foot"><span id="fan-foot-note"></span><span id="fan-updated" class="fan-updated"></span></div>
+      <div class="fan-sr" id="fan-sr" aria-live="polite" aria-atomic="true"></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click',e=>{ if(e.target===overlay) fanClose(); });
+    $('fan-close').addEventListener('click',fanClose);
+  }
+  _fanLastFocus=document.activeElement;
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden','false');
+  document.body.classList.add('fan-open');
+  document.addEventListener('keydown',_fanKeydown,true);
+  if(_fanState) _fanRender(_fanState);
+  fanSyncTile();
+  _fanFetch();
+  if(_fanTimer) clearInterval(_fanTimer);
+  _fanTimer=setInterval(_fanFetch,1000);
+  setTimeout(()=>{ const modal=$('fan-modal'); if(modal) modal.focus(); },0);
+}
+function fanClose(){
+  if(_fanTimer){ clearInterval(_fanTimer); _fanTimer=null; }
+  _fanDragging=false;
+  const overlay=$('fan-overlay');
+  if(overlay){ overlay.classList.remove('open'); overlay.setAttribute('aria-hidden','true'); }
+  document.body.classList.remove('fan-open');
+  document.removeEventListener('keydown',_fanKeydown,true);
+  fanSyncTile();
+  if(_fanLastFocus&&_fanLastFocus.focus){ try{ _fanLastFocus.focus(); }catch(e){} }
+  _fanLastFocus=null;
+}
+async function fanSetMode(id,mode,duty){
+  _fanPending[id]='mode';
+  try{
+    const body={mode}; if(mode==='manual') body.duty=Number(duty)||50;
+    const r=await api('/api/system/fans/'+encodeURIComponent(id)+'/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=r?await r.json():null;
+    if(!r||!r.ok||(d&&d.ok===false)){
+      const msg=(d&&(d.error||d.message))||'Could not change the fan speed.';
+      _fanError(id,msg); appToast(msg,'err');
+    }else{
+      _fanError(id,'');
+      appToast(mode==='auto'?'Fan handed back to Auto':('Fan set to '+body.duty+'%'),'ok');
+    }
+  }catch(e){ _fanError(id,'Could not change the fan speed.'); appToast('Could not change the fan speed.','err'); }
+  finally{ delete _fanPending[id]; _fanFetch(); }
+}
+function fanMode(btn){
+  const card=btn.closest('.fan-card'); if(!card) return;
+  const id=card.dataset.fanId, mode=btn.dataset.mode;
+  const range=card.querySelector('.fan-range');
+  let duty=range?Number(range.value):50; if(!isFinite(duty)||duty<20) duty=50;
+  card.querySelectorAll('.fan-seg').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode?'true':'false'));
+  if(range) range.disabled=mode!=='manual';
+  const out=card.querySelector('.fan-slider-val'); if(out) out.textContent=mode==='manual'?(duty+'%'):'Auto';
+  fanSetMode(id,mode,duty);
+}
+function fanSlider(el){
+  _fanDragging=true;
+  const card=el.closest('.fan-card');
+  const out=card&&card.querySelector('.fan-slider-val'); if(out) out.textContent=el.value+'%';
+  clearTimeout(_fanSlideRelease);
+  _fanSlideRelease=setTimeout(()=>{ _fanDragging=false; },900);
+}
+function fanSliderDone(el){
+  const card=el.closest('.fan-card'); if(!card) return;
+  _fanDragging=false;
+  clearTimeout(_fanSlideRelease);
+  const id=card.dataset.fanId, val=Number(el.value);
+  const out=card.querySelector('.fan-slider-val'); if(out) out.textContent=val+'%';
+  clearTimeout(_fanDebounce[id]);
+  _fanDebounce[id]=setTimeout(()=>{ fanSetMode(id,'manual',val); },350);
+}
+async function fanRestart(id){
+  if(_fanRestarting[id]) return;
+  _fanRestarting[id]=true;
+  _fanPending[id]='restart';
+  const card=_fanCardEl(id);
+  if(card) card.classList.add('is-busy');
+  const btn=card&&card.querySelector('.fan-restart');
+  if(btn){ btn.disabled=true; btn.innerHTML='<svg class="ic"><use href="#ic-refresh-cw"/></svg>Restarting…'; }
+  try{
+    const r=await api('/api/system/fans/'+encodeURIComponent(id)+'/restart',{method:'POST'});
+    const d=r?await r.json():null;
+    if(!r||!r.ok||(d&&d.ok===false)){
+      const msg=(d&&(d.error||d.message))||'Could not restart the fan.';
+      _fanError(id,msg); appToast(msg,'err');
+    }else{
+      _fanError(id,''); appToast(d.message||'Fan restarted.',d.spinning?'ok':'err');
+    }
+  }catch(e){ _fanError(id,'Could not restart the fan.'); appToast('Could not restart the fan.','err'); }
+  finally{
+    delete _fanRestarting[id]; delete _fanPending[id];
+    if(card) card.classList.remove('is-busy');
+    _fanFetch();
+  }
+}
+async function fanPrepare(btn){
+  if(_fanPreparing) return;
+  _fanPreparing=true;
+  if(btn){ btn.disabled=true; btn.textContent='Enabling…'; }
+  try{
+    const r=await api('/api/system/fans/prepare',{method:'POST'});
+    const d=r?await r.json():null;
+    const msg=(d&&(d.message||d.error))||'Could not enable fan control.';
+    if(d&&d.ok) appToast(msg,'ok'); else appToast(msg,'err');
+  }catch(e){ appToast('Could not enable fan control.','err'); }
+  finally{ _fanPreparing=false; _fanSig=''; _fanFetch(); }
+}
+
 async function loadServerStatic(){
   try{
     const r=await api('/api/system/static'); if(!r||!r.ok) return; const d=await r.json();
@@ -858,6 +1210,7 @@ async function loadServerStatic(){
     const active=document.activeElement;
     if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ serverStaticLoaded=true; return; }
     grid.innerHTML=renderDeviceInfo(d);
+    fanSyncTile();
     serverStaticLoaded=true;
   }catch(e){}
 }

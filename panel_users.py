@@ -68,6 +68,9 @@ PERMISSIONS = (
     Grant("cpumem_detail", "bool", None, False, "compute",
           "CPU and memory detail",
           "Open the top-process lists behind the CPU and memory meters."),
+    Grant("fan_control", "bool", None, False, "compute",
+          "Fan control",
+          "Set fan speed, switch a fan back to automatic, and restart a stalled fan."),
 
     Grant("svc_status", "bool", None, False, "services",
           "See service status", "List services and read whether they are running."),

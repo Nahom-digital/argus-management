@@ -220,13 +220,13 @@ def test_the_device_card_is_grouped_for_reading(client):
     assert "Live hardware" in page
 
     js = (ROOT / "static_mgmt" / "management.js").read_text(encoding="utf-8")
-    assert "function renderDeviceInfo(d)" in js
+    assert "function renderDeviceInfo(d,opts)" in js
     assert "function devIp(" in js
     assert "grid.innerHTML=renderDeviceInfo(d)" in js
     assert "data-copy" in js
     assert "dev-item" not in js
     assert "dev-val" not in js
-    start = js.index("function renderDeviceInfo(d)")
+    start = js.index("function renderDeviceInfo(d,opts)")
     end = js.index("async function loadServerStatic", start)
     block = js[start:end]
     for text in ("Hardware", "Network", "System", "Processor", "Memory",

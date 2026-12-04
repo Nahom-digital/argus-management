@@ -19,6 +19,9 @@ PASSWORD = "M4trix!Pass"
 # matrix is what does the real work.
 PROBES = {
     "cpumem_detail": ("GET", "/api/system/processes"),
+    # An unknown fan id reaches validation and is refused with 400. The grant
+    # check is what this probe exercises, so nothing is switched on the host.
+    "fan_control":   ("POST", "/api/system/fans/not-a-fan/mode"),
     "net_detail":    ("GET", "/api/system/connections"),
     "disk_download": ("GET", "/api/system/download?path=/etc/hostname"),
     # No name or path is supplied, so a holder reaches the validation branch and
@@ -123,6 +126,32 @@ def test_admin_only_endpoints_reject_every_staff_grant(client, conn):
             assert client.get(url).status_code == 403, f"{url} must stay admin-only"
     finally:
         pu.delete_user(conn, STAFF)
+
+
+def test_fan_control_endpoints_need_the_new_grant(client, conn):
+    _staff_with(conn, {})
+    try:
+        _sign_in_as(client, STAFF)
+        assert client.post("/api/system/fans/not-a-fan/restart").status_code == 403
+        assert client.post("/api/system/fans/prepare").status_code == 403
+    finally:
+        pu.delete_user(conn, STAFF)
+
+
+def test_fan_prepare_stays_admin_only_even_with_every_grant(client, conn):
+    everything = {k: True for k in pu.GRANT_KEYS if k not in pu.CHOICE_KEYS}
+    everything["disk_scope"] = "full"
+    _staff_with(conn, everything)
+    try:
+        _sign_in_as(client, STAFF)
+        assert client.post("/api/system/fans/prepare").status_code == 403
+    finally:
+        pu.delete_user(conn, STAFF)
+
+
+def test_fan_list_requires_a_session(client):
+    client.cookies.clear()
+    assert client.get("/api/system/fans").status_code in (401, 403)
 
 
 def test_a_staff_account_with_nothing_reaches_nothing(client, conn):
