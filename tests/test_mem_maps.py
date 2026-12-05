@@ -199,7 +199,8 @@ def test_process_maps_validates_before_it_reads_anything(pid, tmp_path):
 
 
 @pytest.mark.parametrize("confirm,expected", [
-    (True, True),
+    # A bare true only proves a dialog was open, not which process was meant.
+    (True, False),
     (42, True),
     ("42", True),
     (43, False),

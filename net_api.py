@@ -18,6 +18,7 @@ Two rules run through the whole file:
 
 import asyncio
 import ipaddress
+import logging
 import os
 import re
 
@@ -32,6 +33,19 @@ TARGET_PORT_RE = re.compile(r":(\d+)(?:[/?]|$)")
 TUNNEL_PAUSE_NOTE = (
     "A Cloudflare tunnel route cannot be paused in this release. Removing the "
     "route is the only option today, and that loses the rule.")
+
+# Blocking an edge address would lock the panel out of the machine it is
+# showing. These are Cloudflare's published ranges.
+_CLOUDFLARE_NETS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22",
+    "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+    "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+    "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29",
+    "2c0f:f248::/32",
+))
 
 
 class NetError(Exception):
@@ -266,7 +280,11 @@ async def api_connection_detail(request: Request, key: str = ""):
     conn, failed = await _lookup(key)
     if failed:
         return failed
-    return await _detail_payload(conn)
+    try:
+        return await _detail_payload(conn)
+    except Exception:
+        logging.exception("connection detail failed")
+        return _error(502, "That connection detail could not be read.")
 
 
 @router.get("/api/system/connection/tap")
@@ -280,8 +298,12 @@ async def api_connection_tap(request: Request, key: str = ""):
     conn, failed = await _lookup(key)
     if failed:
         return failed
-    process = await asyncio.to_thread(_process_basics, conn.get("pid"))
-    return {"connection": conn, "process": process}
+    try:
+        process = await asyncio.to_thread(_process_basics, conn.get("pid"))
+        return {"connection": conn, "process": process}
+    except Exception:
+        logging.exception("connection tap failed")
+        return _error(502, "That connection could not be read.")
 
 
 @router.get("/api/system/forward/state")
@@ -292,7 +314,11 @@ async def api_forward_state(request: Request):
     perms, denied = await panel._require(request, _net_view)
     if denied:
         return denied
-    return await asyncio.to_thread(_forward_inventory)
+    try:
+        return await asyncio.to_thread(_forward_inventory)
+    except Exception:
+        logging.exception("forward inventory failed")
+        return _error(502, "The forwarding rules could not be read.")
 
 
 def _toggle_nginx(name, action):
@@ -440,9 +466,12 @@ def _peer_ip(conn):
     except ValueError:
         raise NetError("The remote address of that socket is not a plain IP.")
     if addr.is_loopback or addr.is_link_local or addr.is_multicast or \
-            addr.is_unspecified:
-        raise NetError("That peer is on this machine or not routable, so a "
-                       "firewall block would be pointless or harmful.")
+            addr.is_unspecified or addr.is_private or addr.is_reserved:
+        raise NetError("That peer is on this machine, a private network or not "
+                       "routable, so a firewall block would be pointless or harmful.")
+    if any(addr in net for net in _CLOUDFLARE_NETS):
+        raise NetError("That peer is a Cloudflare edge address. Blocking it "
+                       "would cut this panel off from the internet.")
     return str(addr)
 
 
@@ -523,6 +552,8 @@ async def api_merge_connection_forward(request: Request):
     data, err = await panel._merge_incoming(request, required_scope="network")
     if err:
         return err
+    if not panel.merge_servers.has_capability(data, "forward"):
+        return _error(403, "That link cannot change forwarding rules.")
     body = await panel._json_body(request)
     kind = str(body.get("kind") or "").strip().lower()
     name = str(body.get("name") or "").strip()
@@ -555,6 +586,8 @@ async def api_merge_connection_kill(request: Request):
     data, err = await panel._merge_incoming(request, required_scope="network")
     if err:
         return err
+    if not panel.merge_servers.has_capability(data, "kill"):
+        return _error(403, "That link cannot control processes.")
     body = await panel._json_body(request)
     conn, failed = await _lookup(body.get("key"))
     if failed:
@@ -586,7 +619,8 @@ def _query(path, **params):
     return path + ("?" + urlencode(clean) if clean else "")
 
 
-async def _call_peer(request, server_id, grant, path, method, body, timeout):
+async def _call_peer(request, server_id, grant, path, method, body, timeout,
+                     capabilities=None):
     panel = _p()
     perms, server, scopes, err = await panel._merge_access(
         request, server_id, "network", grant=grant)
@@ -594,7 +628,8 @@ async def _call_peer(request, server_id, grant, path, method, body, timeout):
         return None, err
     code, data, message = await panel.DB.run_net(
         panel.merge_servers.call_for_user, server, perms.get("username", ""),
-        perms.get("role"), path, method, body, None, timeout)
+        perms.get("role"), path, method, body, None, timeout,
+        capabilities=capabilities)
     if code == 404:
         return None, _unsupported_peer()
     if code != 200:
@@ -636,7 +671,7 @@ async def api_merge_remote_connection_forward(request: Request, server_id: str):
                "action": body.get("action") or ""}
     data, failed = await _call_peer(
         request, server_id, "net_proxy", "/api/merge/connection/forward",
-        "POST", payload, 30)
+        "POST", payload, 30, capabilities=["forward"])
     return failed or data
 
 
@@ -648,7 +683,7 @@ async def api_merge_remote_connection_kill(request: Request, server_id: str):
     body = await panel._json_body(request)
     data, failed = await _call_peer(
         request, server_id, "proc_kill", "/api/merge/connection/kill",
-        "POST", {"key": body.get("key") or ""}, 30)
+        "POST", {"key": body.get("key") or ""}, 30, capabilities=["kill"])
     return failed or data
 
 

@@ -1308,6 +1308,16 @@ def _norm_endpoint(value):
     return value
 
 
+def _fmt_endpoint(addr):
+    """ip:port, with brackets around an IPv6 address so it stays readable."""
+    if not addr:
+        return ""
+    ip = str(addr.ip)
+    if ":" in ip:
+        ip = "[" + ip + "]"
+    return f"{ip}:{addr.port}"
+
+
 def _parse_ss_established(text):
     """Parse `ss -tinp` output into established sockets with byte counters.
 
@@ -1628,8 +1638,8 @@ def net_connections(limit=300, established_only=False):
                 except Exception:
                     name_cache[pid] = ("", "")
             pname, owner = name_cache[pid]
-        laddr = f"{c.laddr.ip}:{c.laddr.port}" if c.laddr else ""
-        raddr = f"{c.raddr.ip}:{c.raddr.port}" if c.raddr else ""
+        laddr = _fmt_endpoint(c.laddr)
+        raddr = _fmt_endpoint(c.raddr)
         proto = "TCP" if c.type == socket.SOCK_STREAM else "UDP"
         row = {
             "proto": proto,

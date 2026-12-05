@@ -71,6 +71,52 @@ def _protected_pids():
     return protected
 
 
+_CRITICAL_EXE_NAMES = frozenset({
+    "systemd", "init", "sshd", "postgres", "nginx", "dockerd",
+    "containerd", "dbus-daemon", "systemd-journald", "systemd-logind",
+    "systemd-udevd", "cron", "crond", "login", "su", "sudo",
+    "polkitd", "networkmanager", "snapd", "auditd", "rsyslogd",
+    "haveged", "unattended-upgr",
+})
+
+
+def _panel_cmdline():
+    try:
+        with open("/proc/self/cmdline", "rb") as f:
+            raw = f.read(8192)
+        return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+_PANEL_CMDLINE = _panel_cmdline()
+
+
+def priority_allowed(exe, cmd):
+    """Whether a process may be reprioritised or saved as a priority rule.
+
+    The scheduler is shared. Letting a manager pin or deprioritise the SSH
+    daemon, the database, the web server or the panel itself is a much larger
+    action than changing one application, so those names are refused. The
+    panel's own script and every worker running it are refused too.
+    """
+    exe = str(exe or "").strip()
+    cmd = str(cmd or "").strip()
+    base = ""
+    if exe:
+        try:
+            base = os.path.basename(os.path.realpath(exe)).lower()
+        except OSError:
+            base = os.path.basename(exe).lower()
+    if base in _CRITICAL_EXE_NAMES:
+        return False
+    if cmd and "management.py" in cmd and "--serve" in cmd:
+        return False
+    if _PANEL_CMDLINE and cmd and cmd == _PANEL_CMDLINE:
+        return False
+    return True
+
+
 def validate_pid(pid):
     try:
         pid = int(pid)
@@ -209,14 +255,30 @@ def _signal(pids, sig):
     return sent
 
 
-def kill_process(pid, tree=False, grace=GRACE_SECONDS):
+def kill_process(pid, tree=False, grace=GRACE_SECONDS, expected_start=None):
     """Stop a process politely, then firmly if it ignores SIGTERM.
 
     Returns a report the UI can show. The wait is bounded so a stuck process
-    cannot hold a request open longer than the grace period.
+    cannot hold a request open longer than the grace period. expected_start is
+    the create_time the browser showed; a pid that was reused by another
+    process between the list and the click is refused instead of killed.
     """
     pid = validate_pid(pid)
     psutil = _psutil()
+    if expected_start is not None:
+        try:
+            actual = psutil.Process(pid).create_time()
+        except psutil.NoSuchProcess:
+            raise ProcError("That process is no longer running.")
+        except psutil.AccessDenied:
+            raise ProcError("The panel cannot verify that process identity.")
+        try:
+            matches = abs(float(actual) - float(expected_start)) < 1.0
+        except (TypeError, ValueError):
+            matches = False
+        if not matches:
+            raise ProcError("That process changed since the list was read. "
+                            "Refresh and try again.")
     targets = _tree_pids(pid) if tree else [pid]
     if not targets:
         raise ProcError("That process is no longer running.")

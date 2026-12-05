@@ -1,10 +1,10 @@
 """Remote fan control for a linked server.
 
 The local panel checks the fan_control grant before it calls the peer. These
-tests cover the receiving half: a link with a real metric scope may read and
-change a fan, an access-only link may not, and preparing the kernel driver
-stays with an admin token. The hardware calls are patched, so the test host
-never touches a real fan.
+tests cover the receiving half: a link with a real metric scope and the fan
+capability may read and change a fan, a read-only link may not, and preparing
+the kernel driver stays with an admin token. The hardware calls are patched, so
+the test host never touches a real fan.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -57,7 +57,8 @@ def test_a_scoped_link_can_set_a_fan_mode(client, monkeypatch):
 
     monkeypatch.setattr(panel, "_merge_incoming",
                         _incoming({"sub": "alice", "role": "staff",
-                                   "scopes": ["cpu"]}))
+                                   "scopes": ["cpu"],
+                                   "capabilities": ["fan"]}))
     monkeypatch.setattr(fan_control, "set_mode", fake_set)
     r = client.post("/api/merge/fans/fan1/mode",
                     json={"mode": "manual", "duty": 40})
@@ -66,10 +67,24 @@ def test_a_scoped_link_can_set_a_fan_mode(client, monkeypatch):
     assert seen == {"fan_id": "fan1", "mode": "manual", "duty": 40}
 
 
+def test_a_read_scope_without_the_capability_cannot_change_a_fan(client, monkeypatch):
+    called = []
+    monkeypatch.setattr(panel, "_merge_incoming",
+                        _incoming({"role": "staff", "scopes": ["cpu"],
+                                   "capabilities": []}))
+    monkeypatch.setattr(fan_control, "set_mode",
+                        lambda *a, **k: called.append(a) or {})
+    r = client.post("/api/merge/fans/fan1/mode",
+                    json={"mode": "manual", "duty": 40})
+    assert r.status_code == 403
+    assert called == []
+
+
 def test_a_bad_mode_never_reaches_the_hardware(client, monkeypatch):
     called = []
     monkeypatch.setattr(panel, "_merge_incoming",
-                        _incoming({"role": "staff", "scopes": ["cpu"]}))
+                        _incoming({"role": "staff", "scopes": ["cpu"],
+                                   "capabilities": ["fan"]}))
     monkeypatch.setattr(fan_control, "set_mode",
                         lambda *a, **k: called.append(a) or {})
     r = client.post("/api/merge/fans/fan1/mode", json={"mode": "turbo"})
@@ -79,7 +94,8 @@ def test_a_bad_mode_never_reaches_the_hardware(client, monkeypatch):
 
 def test_a_scoped_link_can_restart_a_fan(client, monkeypatch):
     monkeypatch.setattr(panel, "_merge_incoming",
-                        _incoming({"role": "staff", "scopes": ["memory"]}))
+                        _incoming({"role": "staff", "scopes": ["memory"],
+                                   "capabilities": ["fan"]}))
     monkeypatch.setattr(fan_control, "restart",
                         lambda fan_id: {"fan": {"id": fan_id, "label": "CPU fan"},
                                         "spinning": True, "rpm_before": 0,
@@ -89,6 +105,42 @@ def test_a_scoped_link_can_restart_a_fan(client, monkeypatch):
     assert r.json()["spinning"] is True
 
 
+def test_only_an_admin_link_can_prepare_the_driver(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fan_control, "prepare_thinkpad",
+                        lambda: calls.append(1) or {"ok": True, "message": "ready"})
+
+    monkeypatch.setattr(panel, "_merge_incoming",
+                        _incoming({"role": "staff", "scopes": ["cpu"],
+                                   "capabilities": ["fan_prepare"]}))
+    r = client.post("/api/merge/fans/prepare")
+    assert r.status_code == 403
+    assert calls == []
+
+    monkeypatch.setattr(panel, "_merge_incoming",
+                        _incoming({"role": "admin", "scopes": ["overview"],
+                                   "capabilities": ["fan_prepare"]}))
+    r = client.post("/api/merge/fans/prepare")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    assert calls == [1]
+
+
+def test_a_link_without_the_prepare_capability_is_refused(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fan_control, "prepare_thinkpad",
+                        lambda: calls.append(1) or {"ok": True, "message": "ready"})
+    monkeypatch.setattr(panel, "_merge_incoming",
+                        _incoming({"role": "admin", "scopes": ["overview"],
+                                   "capabilities": []}))
+    r = client.post("/api/merge/fans/prepare")
+    assert r.status_code == 403
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Proxy side: this panel asking a peer
+# ---------------------------------------------------------------------------
 def test_the_proxy_checks_the_local_grant_and_marks_the_capabilities(client, monkeypatch):
     seen = {}
 
@@ -99,8 +151,9 @@ def test_the_proxy_checks_the_local_grant_and_marks_the_capabilities(client, mon
                 {"id": server_id, "name": "Peer box", "host": "peer"},
                 ["cpu"], None)
 
-    def fake_call(server, username, role, path, method, body, required, timeout):
-        seen.update(path=path, method=method)
+    def fake_call(server, username, role, path, method, body, required, timeout,
+                  capabilities=None):
+        seen.update(path=path, method=method, capabilities=capabilities)
         return 200, {"fans": [], "driver": {"name": "hwmon"},
                      "temp_c": 40, "can_control": True}, ""
 
@@ -110,7 +163,8 @@ def test_the_proxy_checks_the_local_grant_and_marks_the_capabilities(client, mon
 
     r = client.get("/api/merge/server/peer1/fans")
     assert r.status_code == 200, r.text
-    assert seen == {"grant": None, "path": "/api/merge/fans", "method": "GET"}
+    assert seen == {"grant": None, "path": "/api/merge/fans", "method": "GET",
+                    "capabilities": None}
     body = r.json()
     assert body["server_name"] == "Peer box"
     assert body["can_control"] is True
@@ -121,6 +175,7 @@ def test_the_proxy_checks_the_local_grant_and_marks_the_capabilities(client, mon
     assert seen["grant"] == "fan_control"
     assert seen["path"] == "/api/merge/fans/fan1/mode"
     assert seen["method"] == "POST"
+    assert seen["capabilities"] == ["fan"]
 
 
 def test_the_proxy_refuses_a_link_with_no_metric_scope(client, monkeypatch):
@@ -133,20 +188,3 @@ def test_the_proxy_refuses_a_link_with_no_metric_scope(client, monkeypatch):
     monkeypatch.setattr(panel, "_merge_access", fake_access)
     r = client.get("/api/merge/server/peer1/fans")
     assert r.status_code == 403, r.text
-
-    calls = []
-    monkeypatch.setattr(fan_control, "prepare_thinkpad",
-                        lambda: calls.append(1) or {"ok": True, "message": "ready"})
-
-    monkeypatch.setattr(panel, "_merge_incoming",
-                        _incoming({"role": "staff", "scopes": ["cpu"]}))
-    r = client.post("/api/merge/fans/prepare")
-    assert r.status_code == 403
-    assert calls == []
-
-    monkeypatch.setattr(panel, "_merge_incoming",
-                        _incoming({"role": "admin", "scopes": ["overview"]}))
-    r = client.post("/api/merge/fans/prepare")
-    assert r.status_code == 200, r.text
-    assert r.json()["ok"] is True
-    assert calls == [1]

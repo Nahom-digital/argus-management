@@ -212,22 +212,30 @@ def _all_rules():
     }
 
 
-def _apply_priority(pid, level, persist, exe_hint, cmd, actor):
+def _apply_priority(pid, level, persist, actor):
     """Apply now, then save the rule. Returns the response body.
 
-    The rule is keyed on the real executable path read from the process, not on
-    the path the browser sent. A process whose path cannot be read still gets
-    the priority now; it just cannot be remembered.
+    The rule is keyed on the real executable path and the live command line
+    read from the process, never on values the browser sent. Shared programs
+    such as python3 or bash therefore match only the exact command, and a
+    critical service is refused before either the nice change or the rule.
     """
     info = proc_control.process_info(pid)
+    exe = (info.get("exe") or "").strip()
+    cmd = (info.get("cmd") or "").strip()
+    if not proc_control.priority_allowed(exe, cmd):
+        raise proc_control.ProcError(
+            "That program is part of the system and cannot be reprioritised.")
     applied = proc_control.set_priority(pid, level)
     rule = None
     warning = ""
     if persist is not False:
-        exe = info.get("exe") or str(exe_hint or "").strip()
         if not exe:
             warning = ("The priority is applied now, but no rule was saved because "
                        "the program path of that process is not readable.")
+        elif not cmd:
+            warning = ("The priority is applied now, but no rule was saved because "
+                       "the command line of that process is not readable.")
         else:
             try:
                 rule = proc_rules.set_rule(exe, applied["level"], cmd, actor)
@@ -240,9 +248,9 @@ def _apply_priority(pid, level, persist, exe_hint, cmd, actor):
     return applied
 
 
-def _kill(pid, actor, source=""):
+def _kill(pid, actor, source="", expected_start=None):
     info = proc_control.process_info(pid)
-    result = proc_control.kill_process(pid, tree=False)
+    result = proc_control.kill_process(pid, tree=False, expected_start=expected_start)
     result["name"] = info.get("name") or ""
     result["user"] = info.get("user") or ""
     result["source"] = source
@@ -296,7 +304,8 @@ async def api_process_kill(request: Request):
     if not confirm or confirm not in (name, str(pid)):
         return _error("Confirm the process name before it is stopped.", need_confirm=name)
     try:
-        result = await asyncio.to_thread(_kill, pid, panel._admin_name(request), "local")
+        result = await asyncio.to_thread(_kill, pid, panel._admin_name(request),
+                                         "local", body.get("start"))
     except proc_control.ProcError as e:
         panel.write_log("ERROR", "PROCESS", "Kill process refused",
                         actor=panel._admin_name(request), ip=panel._client_ip(request),
@@ -350,7 +359,6 @@ async def api_process_priority_set(request: Request):
     try:
         result = await asyncio.to_thread(
             _apply_priority, pid, level, body.get("persist", True),
-            body.get("exe"), str(body.get("cmd") or "").strip(),
             panel._admin_name(request))
     except proc_control.ProcError as e:
         return _proc_error(e)
@@ -422,6 +430,8 @@ async def api_merge_process_kill(request: Request):
     data, err = await panel._merge_incoming(request, required_scope="cpu")
     if err:
         return err
+    if not merge_servers.has_capability(data, "kill"):
+        return _error("That link cannot control processes.", 403)
     body = await panel._json_body(request)
     pid = _int(body.get("pid"), 0)
     if pid <= 0:
@@ -432,7 +442,8 @@ async def api_merge_process_kill(request: Request):
     except proc_control.ProcError as e:
         return _proc_error(e)
     try:
-        result = await asyncio.to_thread(_kill, pid, actor, "linked")
+        result = await asyncio.to_thread(_kill, pid, actor, "linked",
+                                         body.get("start"))
     except proc_control.ProcError as e:
         panel.write_log("ERROR", "PROCESS", "Kill process refused",
                         actor=actor, ip=panel._client_ip(request),
@@ -471,6 +482,8 @@ async def api_merge_process_priority_set(request: Request):
     data, err = await panel._merge_incoming(request, required_scope="cpu")
     if err:
         return err
+    if not merge_servers.has_capability(data, "priority"):
+        return _error("That link cannot change process priority.", 403)
     body = await panel._json_body(request)
     level = str(body.get("level") or "").strip().lower()
     try:
@@ -482,7 +495,6 @@ async def api_merge_process_priority_set(request: Request):
     try:
         result = await asyncio.to_thread(
             _apply_priority, pid, level, body.get("persist", True),
-            body.get("exe"), str(body.get("cmd") or "").strip(),
             "linked:" + actor[:90])
     except proc_control.ProcError as e:
         return _proc_error(e)
@@ -502,6 +514,8 @@ async def api_merge_process_priority_delete(request: Request, rule_id: str):
     data, err = await panel._merge_incoming(request, required_scope="cpu")
     if err:
         return err
+    if not merge_servers.has_capability(data, "priority"):
+        return _error("That link cannot change process priority.", 403)
     actor = _peer_actor(data)
     if _int(rule_id, 0) <= 0:
         return _error("That rule id is not a number.")
@@ -559,7 +573,8 @@ async def api_merge_server_process_kill(request: Request, server_id: str):
     code, data, msg = await DB.run_net(
         merge_servers.call_for_user, server, perms.get("username", ""),
         perms.get("role"), "/api/merge/process/kill", "POST",
-        {"pid": pid}, None, 20)
+        {"pid": pid, "start": body.get("start")}, None, 20,
+        capabilities=["kill"])
     if code != 200:
         return _peer_failure(panel, code, data, msg, server)
     panel.write_log("ACTION", "PROCESS", "Kill process on a linked panel",
@@ -612,9 +627,8 @@ async def api_merge_server_process_priority_set(request: Request, server_id: str
     code, data, msg = await DB.run_net(
         merge_servers.call_for_user, server, perms.get("username", ""),
         perms.get("role"), "/api/merge/process/priority", "POST",
-        {"pid": pid, "level": level, "persist": body.get("persist", True),
-         "exe": str(body.get("exe") or "")[:4096],
-         "cmd": str(body.get("cmd") or "")[:4096]}, None, 20)
+        {"pid": pid, "level": level, "persist": body.get("persist", True)},
+        None, 20, capabilities=["priority"])
     if code != 200:
         return _peer_failure(panel, code, data, msg, server)
     panel.write_log("ACTION", "PROCESS", "Set process priority on a linked panel",
@@ -639,7 +653,7 @@ async def api_merge_server_process_priority_delete(request: Request, server_id: 
     code, data, msg = await DB.run_net(
         merge_servers.call_for_user, server, perms.get("username", ""),
         perms.get("role"), f"/api/merge/process/priority/{int(_int(rule_id, 0))}",
-        "DELETE", None, None, 15)
+        "DELETE", None, None, 15, capabilities=["priority"])
     if code != 200:
         return _peer_failure(panel, code, data, msg, server)
     panel.write_log("ACTION", "PROCESS", "Remove priority rule on a linked panel",

@@ -482,6 +482,11 @@ function remoteServer(id){
 function remoteScope(id, scope){
   const s=remoteServer(id); return !!(s&&s.scopes&&s.scopes[scope]);
 }
+function remoteHasMetric(id){
+  return ['overview','cpu','memory','network','disk'].some(function(key){
+    return remoteScope(id,key);
+  });
+}
 function renderRemoteMeta(){
   const s=remoteServer(_srvActive), el=$('remote-meta'); if(!s||!el) return;
   const version=s.remote_version?` · <span class="remote-version">v${esc(s.remote_version)}</span>`:'';
@@ -636,7 +641,7 @@ async function loadRemoteStatic(){
     if(!r.ok){ showRemoteDown(d.error||'That server is unreachable.', d.server_status); return; }
     const active=document.activeElement;
     if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ remoteStaticLoaded=true; return; }
-    grid.innerHTML=renderDeviceInfo(d);
+    grid.innerHTML=renderDeviceInfo(d,{fanControl:remoteHasMetric(id)});
     remoteStaticLoaded=true;
     showRemoteUp();
   }catch(e){}
@@ -1138,6 +1143,7 @@ function fanClose(){
   if(_fanTimer){ clearInterval(_fanTimer); _fanTimer=null; }
   _fanDragging=false;
   _fanServer=null;
+  _fanState=null; _fanPrev=null; _fanSig='';
   const overlay=$('fan-overlay');
   if(overlay){ overlay.classList.remove('open'); overlay.setAttribute('aria-hidden','true'); }
   document.body.classList.remove('fan-open');
@@ -3079,10 +3085,9 @@ function grantSegSync(input){
    Telegram stay off, so this is a manager, not a second admin. */
 const MANAGER_GRANTS=new Set([
   'disk_download','disk_upload','disk_delete','disk_manage',
-  'db_read','db_log',
-  'net_detail','net_proxy','firewall_manage','tunnel_manage',
+  'net_detail','net_proxy','firewall_manage',
   'cpumem_detail','proc_kill','proc_priority','fan_control',
-  'svc_status','svc_restart','svc_stop','logs_access'
+  'svc_status','svc_restart','svc_stop'
 ]);
 function applyManagerPreset(){
   const root=$('nu-grants'); if(!root) return;
@@ -3090,12 +3095,12 @@ function applyManagerPreset(){
   root.querySelectorAll('input[type="checkbox"][data-grantkey]').forEach(cb=>{
     cb.checked=MANAGER_GRANTS.has(cb.dataset.grantkey);
   });
-  const disk=root.querySelector('input[name="nu-disk_scope"][value="full"]');
+  const disk=root.querySelector('input[name="nu-disk_scope"][value="own"]');
   if(disk){ disk.checked=true; grantSegSync(disk); }
   const term=root.querySelector('input[name="nu-terminal"][value="limited"]');
   if(term){ term.checked=true; grantSegSync(term); }
   const sub=$('nu-card-sub');
-  if(sub) sub.textContent='Manager preset: every operational control, including fan, kill and priority. Review before saving.';
+  if(sub) sub.textContent='Manager preset: every operational control, including fan, kill and priority. Own files only. Database access, logs, tunnels and root terminal stay off. Review before saving.';
   appToast('Manager preset applied','ok');
 }
 
@@ -4751,13 +4756,18 @@ function renderServices(){
   const q=($('svc-search')?.value||'').toLowerCase();
   const list=SVC_ALL.filter(s=>!q||s.name.toLowerCase().includes(q)||(s.description||'').toLowerCase().includes(q));
   const body=$('svc-list'); if(!body) return;
+  const canRestart=!!((window.MGMT_PERMS||{}).svc_restart);
+  const canStop=!!((window.MGMT_PERMS||{}).svc_stop);
   body.innerHTML=`<table><thead><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr></thead><tbody>`+
     list.map(s=>{ const on=s.active==='active';
+      const restart=canRestart?`<button class="db-action-btn" onclick="svc('${esc(s.short)}','restart')">Restart</button>`:'';
+      const stopStart=on
+        ? (canStop?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="svc('${esc(s.short)}','stop')">Stop</button>`:'')
+        : (canRestart?`<button class="db-action-btn" style="border-color:var(--success);color:var(--success);" onclick="svc('${esc(s.short)}','start')">Start</button>`:'');
       return `<tr><td style="font-family:var(--mono);font-size:12px;">${esc(s.short)}</td>
         <td><span style="font-weight:700;color:${on?'var(--success)':(s.active==='failed'?'var(--danger)':'var(--gray-500)')}">${esc(s.active)}</span><span style="color:var(--gray-500);font-size:11px;"> / ${esc(s.sub)}</span></td>
         <td style="color:var(--gray-600);">${esc(s.description)}</td>
-        <td style="white-space:nowrap;"><button class="db-action-btn" onclick="svc('${esc(s.short)}','restart')">Restart</button>
-          ${on?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="svc('${esc(s.short)}','stop')">Stop</button>`:`<button class="db-action-btn" style="border-color:var(--success);color:var(--success);" onclick="svc('${esc(s.short)}','start')">Start</button>`}
+        <td style="white-space:nowrap;">${restart}${stopStart}
           <button class="db-action-btn" onclick="svcDetail('${esc(s.short)}')">Status</button></td></tr>`;
     }).join('')+`</tbody></table>`;
 }
@@ -5510,7 +5520,7 @@ document.addEventListener('keydown',(e)=>{
 });
 function termBuildPanel(tab){
   const stack=$('term-stack'); const wrap=document.createElement('div'); wrap.className='term-wrap'+(tab.server?' term-remote':''); wrap.dataset.sid=tab.sid; wrap.style.display='none';
-  const perms=window.MGMT_PERMS||{}; const termTitle=tab.server?'Linked server: '+tab.name:(perms.terminalAccess==='limited'?'Restricted terminal: your own system account':'Root terminal: live interactive shell');
+  const perms=window.MGMT_PERMS||{}; const termTitle=tab.server?'Linked server: '+tab.name:(perms.terminal==='limited'?'Restricted terminal: your own system account':'Root terminal: live interactive shell');
   wrap.innerHTML='<div class="term-bar">'+
     '<div class="term-tools">'+
       '<button class="term-tool t-zoom-out" type="button" title="Zoom out terminal" aria-label="Zoom out terminal">−</button>'+

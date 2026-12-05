@@ -522,12 +522,23 @@ def get_host(filename):
 # Writing
 # ---------------------------------------------------------------------------
 def _reload():
-    test = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
+    try:
+        test = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
+    except OSError as e:
+        return False, f"nginx is not available: {e}"
     if test.returncode != 0:
         return False, test.stderr.strip()[:600]
-    r = subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True)
-    if r.returncode != 0:
-        r = subprocess.run(["nginx", "-s", "reload"], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["systemctl", "reload", "nginx"],
+                           capture_output=True, text=True)
+    except OSError:
+        r = None
+    if r is None or r.returncode != 0:
+        try:
+            r = subprocess.run(["nginx", "-s", "reload"],
+                               capture_output=True, text=True)
+        except OSError as e:
+            return False, f"nginx could not be reloaded: {e}"
         if r.returncode != 0:
             return False, r.stderr.strip()[:600]
     return True, ""

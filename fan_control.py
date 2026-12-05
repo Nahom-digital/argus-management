@@ -420,7 +420,12 @@ def restart(fan_id, hwmon=HWMON, thinkpad=THINKPAD_FAN, param=THINKPAD_PARAM,
         try:
             _restore(fan, was_mode, was_duty)
         except FanError as exc:
-            raise FanError("The fan may still be at full speed. " + str(exc))
+            # Only say "may still be at full speed" when the full-speed kick
+            # actually succeeded. If the kick failed, the restore failure is a
+            # second problem and the original error is the honest answer.
+            if kick_error is None:
+                raise FanError("The fan may still be at full speed. " + str(exc))
+            raise kick_error
         if kick_error is not None:
             raise kick_error
         sleep(0.25)

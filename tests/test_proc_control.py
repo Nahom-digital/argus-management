@@ -99,7 +99,9 @@ def test_set_priority_refuses_a_protected_pid():
 # Rule cleaning and storage
 # ---------------------------------------------------------------------------
 class FakeCursor:
-    def __init__(self, row=(7, "/usr/bin/nginx", "", "high", -10, True),
+    def __init__(self, row=(7, "/usr/bin/example-app",
+                         "/usr/bin/example-app --worker",
+                         "high", -10, True),
                  rowcount=1):
         self.row = row
         self.rowcount = rowcount
@@ -141,17 +143,19 @@ def test_set_rule_cleans_the_path_and_asks_for_the_right_level(monkeypatch):
     cur = FakeCursor()
     fake = FakeDB(cur)
     monkeypatch.setattr(proc_rules, "DB", fake)
-    rule = proc_rules.set_rule("/usr/bin/../bin/nginx", "HIGH",
+    rule = proc_rules.set_rule("/usr/bin/../bin/example-app", "HIGH",
+                               "/usr/bin/example-app --worker",
                                created_by="tester")
     sql, params = cur.executed[0]
     assert "INSERT INTO proc_priority" in sql
     exe, cmd, level, nice, created_by = params
-    assert exe == "/usr/bin/nginx"
-    assert cmd == ""
+    assert exe == "/usr/bin/example-app"
+    assert cmd == "/usr/bin/example-app --worker"
     assert level == "high"
     assert nice == -10
     assert created_by == "tester"
-    assert rule == {"id": 7, "match_exe": "/usr/bin/nginx", "match_cmd": "",
+    assert rule == {"id": 7, "match_exe": "/usr/bin/example-app",
+                    "match_cmd": "/usr/bin/example-app --worker",
                     "level": "high", "nice": -10, "enabled": True}
     assert fake.released == [fake.conn]
     assert cur.closed
@@ -166,14 +170,43 @@ def test_set_rule_refuses_a_relative_or_empty_path():
 def test_set_rule_strips_a_deleted_suffix_without_realpath():
     # A binary that was replaced on disk still shows " (deleted)" in /proc.
     # The rule has to name the path as it was, or the keeper never matches it.
-    assert proc_rules._clean_exe("/usr/bin/nginx (deleted)") == "/usr/bin/nginx"
+    assert proc_rules._clean_exe("/usr/bin/example-app (deleted)") == "/usr/bin/example-app"
+
+
+def test_set_rule_needs_a_command_line_and_refuses_a_critical_service(monkeypatch):
+    cur = FakeCursor()
+    monkeypatch.setattr(proc_rules, "DB", FakeDB(cur))
+    with pytest.raises(proc_control.ProcError):
+        proc_rules.set_rule("/usr/bin/example-app", "high")
+    with pytest.raises(proc_control.ProcError):
+        proc_rules.set_rule("/usr/sbin/sshd", "high", "/usr/sbin/sshd -D")
+    assert cur.executed == []
+
+
+def test_critical_services_are_not_prioritizable():
+    for exe, cmd in (
+            ("/usr/sbin/sshd", "/usr/sbin/sshd -D"),
+            ("/usr/sbin/nginx", "nginx: worker process"),
+            ("/usr/lib/postgresql/16/bin/postgres", "postgres"),
+            ("/usr/lib/systemd/systemd", "/sbin/init"),
+    ):
+        assert not proc_control.priority_allowed(exe, cmd)
+    assert proc_control.priority_allowed("/usr/bin/example-app",
+                                         "/usr/bin/example-app --worker")
+
+
+def test_a_rule_without_a_command_line_never_matches():
+    rule = {"match_exe": "/usr/bin/example-app", "match_cmd": ""}
+    assert not proc_rules._matches(rule, "/usr/bin/example-app",
+                                   "/usr/bin/example-app --worker")
 
 
 def test_set_rule_refuses_an_unknown_level_before_any_write(monkeypatch):
     cur = FakeCursor()
     monkeypatch.setattr(proc_rules, "DB", FakeDB(cur))
     with pytest.raises(proc_control.ProcError):
-        proc_rules.set_rule("/usr/bin/nginx", "urgent")
+        proc_rules.set_rule("/usr/bin/example-app", "urgent",
+                            "/usr/bin/example-app --worker")
     assert cur.executed == []
 
 
@@ -394,8 +427,9 @@ def _patch_peer(client, monkeypatch, answer):
                 ["cpu"], None)
 
     def fake_call(server, username, role, path, method="GET", body=None,
-                  required=None, timeout=10):
-        seen["call"] = {"path": path, "method": method, "body": body}
+                  required=None, timeout=10, capabilities=None):
+        seen["call"] = {"path": path, "method": method, "body": body,
+                        "capabilities": capabilities}
         return answer
 
     monkeypatch.setattr(panel, "_merge_access", fake_access)
@@ -413,7 +447,8 @@ def test_remote_kill_passes_proc_kill_and_forwards_the_pid(client, monkeypatch):
                               "grant": "proc_kill"}
     assert seen["call"]["path"] == "/api/merge/process/kill"
     assert seen["call"]["method"] == "POST"
-    assert seen["call"]["body"] == {"pid": 4242}
+    assert seen["call"]["body"] == {"pid": 4242, "start": None}
+    assert seen["call"]["capabilities"] == ["kill"]
 
 
 def test_remote_priority_passes_proc_priority(client, monkeypatch):
@@ -425,6 +460,7 @@ def test_remote_priority_passes_proc_priority(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert seen["access"]["grant"] == "proc_priority"
     assert seen["call"]["path"] == "/api/merge/process/priority"
+    assert seen["call"]["capabilities"] == ["priority"]
 
 
 def test_an_older_peer_is_reported_as_a_missing_feature(client, monkeypatch):

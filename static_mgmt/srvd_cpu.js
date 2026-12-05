@@ -265,7 +265,7 @@
         '</table>' +
       '</div>' +
       '<div class="srvd-note" id="cpu-note" hidden></div>' +
-      '<p class="srvd-muted cpu-hint">Right-click a process for details, kill and priority. ' +
+      '<p class="srvd-muted cpu-hint">Right-click or tap a process for details, kill and priority. ' +
         'The panel lists the 25 busiest processes. CPU and memory are a share of the whole machine.</p>'
     );
   }
@@ -311,6 +311,17 @@
       const row = state.view[Number(tr.dataset.idx)];
       if(row) openRowMenu(ev.clientX, ev.clientY, row, tr);
     });
+    if(window.matchMedia && window.matchMedia('(pointer: coarse)').matches){
+      // A phone or tablet has no right mouse button. A tap opens the same menu
+      // at the tap point instead of leaving Details and actions unreachable.
+      body.addEventListener('click', function(ev){
+        if(ev.target.closest('button,a,input,select,textarea')) return;
+        const tr = ev.target.closest('tr[data-idx]');
+        if(!tr) return;
+        const row = state.view[Number(tr.dataset.idx)];
+        if(row) openRowMenu(ev.clientX, ev.clientY, row, tr);
+      });
+    }
     body.addEventListener('keydown', function(ev){
       const tr = ev.target.closest('tr[data-idx]');
       if(!tr) return;
@@ -444,7 +455,7 @@
       {okText: 'Kill process', danger: true});
     if(!ok) return;
     const res = await callJSON(base() + '/kill', jsonOpts('POST',
-      {pid: row.pid, confirm: name}));
+      {pid: row.pid, confirm: name, start: row.start}));
     if(!res.ok){
       SrvDetail.toast(res.error, 'err');
       return;
@@ -457,7 +468,7 @@
 
   async function setPriority(row, level){
     const res = await callJSON(base() + '/priority', jsonOpts('POST',
-      {pid: row.pid, level: level, persist: true, exe: row.exe || ''}));
+      {pid: row.pid, level: level, persist: true}));
     if(!res.ok){
       SrvDetail.toast(res.error, 'err');
       return;

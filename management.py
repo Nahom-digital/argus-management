@@ -227,6 +227,8 @@ DEPENDENCIES = (
     ("uvicorn",    ("uvicorn",),         ("python3-uvicorn",)),
     ("websockets", ("websockets",),      ("python3-websockets",)),  # in-browser terminal
     ("cryptography", ("cryptography",),  ("python3-cryptography",)),  # SSH vault encryption
+    ("psutil",     ("psutil",),          ("python3-psutil",)),  # CPU, memory, process and socket views
+    ("requests",   ("requests",),        ("python3-requests",)),  # mailcow API calls
 )
 
 def _importable(module):
@@ -3070,6 +3072,10 @@ USAGE = """
 
 def main():
     args = set(sys.argv[1:])
+
+    if sys.version_info < (3, 9):
+        print("Python 3.9 or newer is required.")
+        sys.exit(1)
 
     if args & {"-h", "--help", "help"}:
         print(USAGE)

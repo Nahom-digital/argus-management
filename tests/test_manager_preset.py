@@ -2,8 +2,8 @@
 
 The preset is a convenience in the staff form, so a static check is enough:
 the button exists, the function exists, and the set it applies includes every
-operational control this release added while leaving root, database writes and
-Telegram out.
+operational control this release added while leaving root, database access and
+Telegram out. Disk is scoped to the manager's own files, not the whole box.
 """
 import os
 import re
@@ -40,7 +40,12 @@ def test_the_preset_leaves_admin_only_powers_off():
     block = re.search(r"const MANAGER_GRANTS=new Set\(\[(.*?)\]\);", js, re.S)
     keys = set(re.findall(r"'([a-z_]+)'", block.group(1)))
     assert "db_write" not in keys
+    assert "db_read" not in keys
+    assert "db_log" not in keys
     assert "telegram_manage" not in keys
+    assert "logs_access" not in keys
+    assert "tunnel_manage" not in keys
     # The choice fields are set by name, not by the checkbox set.
     assert 'input[name="nu-terminal"][value="limited"]' in js
-    assert 'input[name="nu-disk_scope"][value="full"]' in js
+    assert 'input[name="nu-disk_scope"][value="own"]' in js
+    assert 'input[name="nu-disk_scope"][value="full"]' not in js

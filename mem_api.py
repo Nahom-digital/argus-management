@@ -175,18 +175,20 @@ def parse_smaps_rollup(text):
     }
 
 
-def read_proc_text(pid, name, proc_root=PROC_ROOT):
-    """Read one /proc/<pid>/<name> file, bounded, without raising.
-
-    A missing file or a permission error comes back as an empty string, which
-    the report turns into "not readable" instead of a 500.
-    """
+def read_proc_bytes(pid, name, proc_root=PROC_ROOT):
+    """Bounded read of one /proc/<pid>/<name> file. Returns (bytes, cut)."""
     try:
         path = os.path.join(str(proc_root), str(int(pid)), str(name))
         with open(path, "rb") as handle:
             raw = handle.read(MAX_MAP_BYTES)
     except (OSError, TypeError, ValueError):
-        return ""
+        return b"", False
+    return raw, len(raw) >= MAX_MAP_BYTES
+
+
+def read_proc_text(pid, name, proc_root=PROC_ROOT):
+    """A missing file or a permission error comes back as an empty string."""
+    raw, _cut = read_proc_bytes(pid, name, proc_root)
     return raw.decode("utf-8", "replace")
 
 
@@ -221,10 +223,13 @@ def maps_report(pid, proc_root=PROC_ROOT, basics=None, max_regions=MAX_REGIONS):
     No psutil call lives below this line, so pointing proc_root at a temporary
     folder runs exactly the same parsing the real request runs.
     """
-    maps_text = read_proc_text(pid, "maps", proc_root)
-    rollup_text = read_proc_text(pid, "smaps_rollup", proc_root)
-    return build_maps_report(pid, maps_text, rollup_text, basics=basics,
-                             max_regions=max_regions)
+    maps_raw, maps_cut = read_proc_bytes(pid, "maps", proc_root)
+    rollup_raw, _rollup_cut = read_proc_bytes(pid, "smaps_rollup", proc_root)
+    report = build_maps_report(pid, maps_raw.decode("utf-8", "replace"),
+                               rollup_raw.decode("utf-8", "replace"),
+                               basics=basics, max_regions=max_regions)
+    report["truncated"] = bool(report.get("truncated") or maps_cut)
+    return report
 
 
 def count_children(pid):
@@ -258,11 +263,9 @@ def process_maps(pid, proc_root=PROC_ROOT, max_regions=MAX_REGIONS):
 def pid_confirmed(confirm, pid):
     """The browser echoes the pid it showed in the dialog.
 
-    A bare true is accepted as well, so a peer panel can forward the caller's
-    own confirmation without this side guessing the value.
+    A bare true is deliberately not accepted: it proves only that a dialog was
+    open, not which process the person meant.
     """
-    if confirm is True:
-        return True
     try:
         return int(confirm) == int(pid)
     except (TypeError, ValueError):
@@ -292,7 +295,8 @@ async def _kill_tree(panel, body, actor, ip):
         return _proc_error(e)
     children = await asyncio.to_thread(count_children, pid)
     try:
-        report = await asyncio.to_thread(proc_control.kill_process, pid, True)
+        report = await asyncio.to_thread(proc_control.kill_process, pid, True,
+                                         expected_start=(body or {}).get("start"))
     except proc_control.ProcError as e:
         return _proc_error(e)
     except Exception:
@@ -396,6 +400,9 @@ async def api_merge_kill_tree(request: Request):
     if not scopes & {"cpu", "memory"}:
         return JSONResponse(status_code=401, content={
             "error": "That process view is not granted."})
+    if not panel.merge_servers.has_capability(data, "kill"):
+        return JSONResponse(status_code=403, content={
+            "error": "That link cannot control processes."})
     body = await panel._json_body(request)
     actor = f"merge:{str(data.get('iss') or '')[:12]}"
     return await _kill_tree(panel, body, actor, panel._client_ip(request))
@@ -432,15 +439,19 @@ async def api_merge_remote_kill_tree(request: Request, server_id: str):
     panel = _p()
     if not panel._authed(request):
         return panel._need_auth()
-    perms, server, _, err = await panel._merge_access(
+    perms, server, scopes, err = await panel._merge_access(
         request, server_id, grant="proc_kill")
     if err:
         return err
+    if not (set(scopes) & {"cpu", "memory"}):
+        return JSONResponse(status_code=403, content={
+            "error": "That account has no process access on that server."})
     body = await panel._json_body(request)
     code, data, msg = await panel.DB.run_net(
         panel.merge_servers.call_for_user, server, perms.get("username", ""),
         perms.get("role"), "/api/merge/process/kill-tree", "POST",
-        {"pid": body.get("pid"), "confirm": body.get("confirm")}, None, 15)
+        {"pid": body.get("pid"), "confirm": body.get("confirm"),
+         "start": body.get("start")}, None, 15, capabilities=["kill"])
     if code != 200:
         unsupported = _peer_unsupported(code)
         if unsupported:

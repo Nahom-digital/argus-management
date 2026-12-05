@@ -1145,7 +1145,8 @@ def server_ws_url(server, path=""):
 
 
 def make_server_token(server, subject="server", role="admin", scopes=None,
-                      purpose="api", ttl=120, bootstrap=False):
+                      purpose="api", ttl=120, bootstrap=False,
+                      capabilities=None):
     """A short-lived token for one call to a linked panel.
 
     bootstrap is only for the two calls that an unbound peer makes: the
@@ -1167,6 +1168,7 @@ def make_server_token(server, subject="server", role="admin", scopes=None,
         "sub": subject or "server",
         "role": role or "staff",
         "scopes": list(scopes or []),
+        "capabilities": list(capabilities or []),
         "purpose": purpose,
         "host": ident.get("label") or _local_label(),
         "hostname": _local_label(),
@@ -1174,6 +1176,17 @@ def make_server_token(server, subject="server", role="admin", scopes=None,
     }
     key = _key_for_server(server) if bootstrap else _link_key_for_server(server)
     return sign_token(key, claims, ttl=ttl)
+
+
+def has_capability(data, name):
+    """True when a signed linked token carries this destructive capability.
+
+    A metric scope is read access. It must never be enough to kill a process,
+    change a fan or stop a forward, so every destructive receive route checks
+    this claim as well as the scope.
+    """
+    caps = data.get("capabilities") if isinstance(data, dict) else None
+    return isinstance(caps, list) and name in caps
 
 
 def _needs_link_key(data):
@@ -1542,15 +1555,21 @@ def refresh_all_status(timeout=4):
 
 
 def call_for_user(server, username, role, path, method="GET", body=None,
-                  required=None, timeout=10):
+                  required=None, timeout=10, capabilities=None):
     """Make one request as this signed-in person, with exactly the scopes the
     local permission model allows. The remote side re-checks the signature and
-    the scope claims, so a tampered local page cannot widen them."""
+    the scope claims, so a tampered local page cannot widen them.
+
+    capabilities names the destructive actions this one call may perform. A
+    read scope alone must never be enough to kill a process, change a fan or
+    stop a forward, so the receive route checks this claim as well.
+    """
     scopes = scopes_for(username, role, server)
     if required and required not in scopes:
         return 403, {"error": "Not permitted for this server."}, "scope"
     token = make_server_token(server, subject=username, role=role,
-                              scopes=scopes, purpose="api")
+                              scopes=scopes, purpose="api",
+                              capabilities=capabilities)
     code, data, err = http_call(server, path, token, method=method, body=body,
                                 timeout=timeout)
     if code == 401 and _is_auth_error(data, err):
@@ -1567,7 +1586,8 @@ def call_for_user(server, username, role, path, method="GET", body=None,
         # that just made the first call fail.
         server = get_server(server["id"], include_key=True) or server
         token = make_server_token(server, subject=username, role=role,
-                                  scopes=scopes, purpose="api")
+                                  scopes=scopes, purpose="api",
+                                  capabilities=capabilities)
         code, data, err = http_call(server, path, token, method=method,
                                     body=body, timeout=timeout)
     if code == 0:

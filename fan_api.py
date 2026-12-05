@@ -14,6 +14,7 @@ though they do not name one in particular.
 
 import asyncio
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -118,6 +119,9 @@ async def api_merge_fan_mode(request: Request, fan_id: str):
     if not _has_scope(data):
         return JSONResponse(status_code=401, content={
             "error": "That link has no hardware access on this server."})
+    if not merge_servers.has_capability(data, "fan"):
+        return JSONResponse(status_code=403, content={
+            "error": "That link cannot change fan speeds."})
     body = await panel._json_body(request)
     mode = str(body.get("mode", "")).lower()
     if mode not in ("auto", "manual"):
@@ -147,6 +151,9 @@ async def api_merge_fan_restart(request: Request, fan_id: str):
     if not _has_scope(data):
         return JSONResponse(status_code=401, content={
             "error": "That link has no hardware access on this server."})
+    if not merge_servers.has_capability(data, "fan"):
+        return JSONResponse(status_code=403, content={
+            "error": "That link cannot change fan speeds."})
     try:
         result = await asyncio.to_thread(fan_control.restart, fan_id)
     except fan_control.FanError as e:
@@ -172,6 +179,9 @@ async def api_merge_fans_prepare(request: Request):
     if not _has_scope(data):
         return JSONResponse(status_code=401, content={
             "error": "That link has no hardware access on this server."})
+    if not merge_servers.has_capability(data, "fan_prepare"):
+        return JSONResponse(status_code=403, content={
+            "error": "That link cannot prepare the fan driver."})
     if data.get("role") != "admin":
         return JSONResponse(status_code=403, content={
             "ok": False, "error": "Only an admin link can prepare the fan driver."})
@@ -194,7 +204,7 @@ async def api_merge_fans_prepare(request: Request):
 # Proxy side: this panel is asking the peer
 # ---------------------------------------------------------------------------
 async def _peer_call(request, server_id, path, method, body, grant, admin_only,
-                     timeout):
+                     timeout, capabilities=None):
     panel = _p()
     perms, server, scopes, err = await panel._merge_access(
         request, server_id, admin_only=admin_only, grant=grant)
@@ -205,7 +215,8 @@ async def _peer_call(request, server_id, path, method, body, grant, admin_only,
             "error": "That account has no hardware access on that server."})
     code, data, msg = await DB.run_net(
         merge_servers.call_for_user, server, perms.get("username", ""),
-        perms.get("role"), path, method, body, None, timeout)
+        perms.get("role"), path, method, body, None, timeout,
+        capabilities=capabilities)
     if code == 404:
         return None, None, _unsupported()
     if code != 200:
@@ -241,8 +252,8 @@ async def api_remote_fan_mode(request: Request, server_id: str, fan_id: str):
         payload["duty"] = body.get("duty")
     data, server, err = await _peer_call(
         request, server_id,
-        f"/api/merge/fans/{fan_id}/mode", "POST", payload,
-        "fan_control", False, 20)
+        f"/api/merge/fans/{quote(fan_id, safe='')}/mode", "POST", payload,
+        "fan_control", False, 20, capabilities=["fan"])
     if err:
         return err
     if isinstance(data, dict) and data.get("ok"):
@@ -261,8 +272,8 @@ async def api_remote_fan_restart(request: Request, server_id: str, fan_id: str):
         return panel._need_auth()
     data, server, err = await _peer_call(
         request, server_id,
-        f"/api/merge/fans/{fan_id}/restart", "POST", {},
-        "fan_control", False, 20)
+        f"/api/merge/fans/{quote(fan_id, safe='')}/restart", "POST", {},
+        "fan_control", False, 20, capabilities=["fan"])
     if err:
         return err
     if isinstance(data, dict):
@@ -282,7 +293,7 @@ async def api_remote_fans_prepare(request: Request, server_id: str):
         return panel._need_auth()
     data, server, err = await _peer_call(
         request, server_id, "/api/merge/fans/prepare", "POST", {},
-        None, True, 30)
+        None, True, 30, capabilities=["fan_prepare"])
     if err:
         return err
     if isinstance(data, dict):

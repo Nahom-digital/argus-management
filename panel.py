@@ -395,7 +395,16 @@ _MERGE_REMOTE_PATHS = frozenset({
     "/api/merge/files", "/api/merge/download", "/api/merge/archive",
     "/api/merge/properties", "/api/merge/rename", "/api/merge/transfer",
     "/api/merge/mkdir", "/api/merge/delete", "/api/merge/upload", "/api/merge/unlink",
+    "/api/merge/fans", "/api/merge/fans/prepare",
+    "/api/merge/process/detail", "/api/merge/process/kill",
+    "/api/merge/process/priority", "/api/merge/process/maps",
+    "/api/merge/process/kill-tree",
 })
+# Dynamic receive paths such as /api/merge/fans/<id>/mode. They are looked up
+# by prefix so a valid fan id can never turn into a 403 at the edge gate.
+_MERGE_REMOTE_PREFIXES = (
+    "/api/merge/fans/", "/api/merge/process/", "/api/merge/connection/",
+)
 
 class _CloudflareOnly(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
@@ -404,11 +413,41 @@ class _CloudflareOnly(BaseHTTPMiddleware):
         # address rather than through Cloudflare. Those paths do their own
         # signature and approval checks in the route, so the edge gate does not
         # get to refuse them before they can be verified.
-        if request.url.path in _MERGE_REMOTE_PATHS:
+        if request.url.path in _MERGE_REMOTE_PATHS or any(
+                request.url.path.startswith(p) for p in _MERGE_REMOTE_PREFIXES):
             return await call_next(request)
         if not _ingress_allowed(_hop_ip(request)):
             return Response(status_code=403)
         return await call_next(request)
+
+class _SameSiteGuard(BaseHTTPMiddleware):
+    """Reject browser writes that did not come from this panel's own origin.
+
+    The session cookie is SameSite=Lax, which already stops a plain cross-site
+    form. This adds the other half: a same-site sibling or any page that can
+    send a request with the cookie still attached must not reach a state
+    changing API. Non-browser callers (linked panels, curl) send no Origin and
+    keep working; they authenticate with a signed token or a session they were
+    given directly.
+    """
+    UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
+
+    async def dispatch(self, request, call_next):
+        if request.method not in self.UNSAFE or not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        value = request.headers.get("origin") or request.headers.get("referer")
+        if value:
+            from urllib.parse import urlsplit
+            host = (request.headers.get("host") or request.url.netloc).lower()
+            try:
+                seen = urlsplit(value).netloc.lower()
+            except ValueError:
+                seen = ""
+            if not seen or seen != host:
+                return JSONResponse(status_code=403, content={
+                    "error": "That request did not come from this panel."})
+        return await call_next(request)
+
 
 class _BasePathStrip:
     """Accept <MGMT_BASE>/… as well as /… .
@@ -514,7 +553,8 @@ class _SecurityHeaders(BaseHTTPMiddleware):
 # management_log, structured event/audit table owned by this panel.
 # ---------------------------------------------------------------------------
 LOG_LEVELS = ("INFO", "WARN", "ERROR", "ACTION")
-LOG_CATEGORIES = ("AUTH", "SERVICE", "TERMINAL", "SYSTEM", "SECURITY")
+LOG_CATEGORIES = ("AUTH", "SERVICE", "TERMINAL", "SYSTEM", "SECURITY",
+                  "PROCESS", "NETWORK", "FAN")
 
 def ensure_management_log():
     conn = DB.get_connection()
@@ -952,7 +992,7 @@ def _config_sub_users():
       </div>
       <div class="nu-actions">
         <button class="save-btn" id="nu-submit" onclick="submitPanelUser()">Create User</button>
-        <button class="db-action-btn" id="nu-manager" type="button" onclick="applyManagerPreset()" title="Tick every operational control, including fan, kill and priority. Root terminal, database writes and Telegram stay off.">Manager preset</button>
+        <button class="db-action-btn" id="nu-manager" type="button" onclick="applyManagerPreset()" title="Tick every operational control, including fan, kill and priority. Root terminal, database access, logs, tunnels and Telegram stay off.">Manager preset</button>
         <button class="db-action-btn" id="nu-cancel" onclick="resetUserForm()" hidden>Cancel</button>
       </div>
       <div class="save-feedback" id="nu-feedback"></div>
@@ -2290,6 +2330,8 @@ app.add_middleware(_SecurityHeaders)
 app.add_middleware(_CloudflareOnly)
 # Added last => outermost, so the prefix is gone before anything else looks at
 # the path. A no-op when MGMT_BASE is "" (the reverse-proxied deployment).
+# Added before the strip so the guard sees the path after the prefix is gone.
+app.add_middleware(_SameSiteGuard)
 app.add_middleware(_BasePathStrip, base=MGMT_BASE)
 
 def _need_auth():
@@ -3007,19 +3049,15 @@ def _can_browse(perms):
 def _disk_trusted(perms):
     """Whether the file blocklists may be skipped for this account.
 
-    The admin owns the machine. A staff member scoped to their own home owns
-    everything inside it. A staff member with the whole filesystem scope and
-    every disk grant has the same full access the admin granted them.
+    Only the admin owns the machine, and a staff member scoped to their own
+    home owns everything inside it. Holding the whole-filesystem scope and
+    every disk grant must not turn a staff account into an admin: that made
+    .session_secret, .vault_key and the panel source downloadable, which is a
+    full takeover. Staff with the full scope still see the blocklists.
     """
     if perms.get("role") == "admin":
         return True
-    scope = perms.get("disk_scope")
-    if scope == panel_users.DISK_OWN:
-        return True
-    if scope == panel_users.DISK_FULL:
-        return all(perms.get(k) for k in
-                   ("disk_download", "disk_upload", "disk_delete", "disk_manage"))
-    return False
+    return perms.get("disk_scope") == panel_users.DISK_OWN
 
 
 def _disk_owner(perms):

@@ -94,6 +94,12 @@ def list_rules():
 def set_rule(match_exe, level, match_cmd="", created_by=""):
     exe = _clean_exe(match_exe)
     cmd = _clean_cmd(match_cmd)
+    if not cmd:
+        raise proc_control.ProcError(
+            "A saved priority rule needs the program command line.")
+    if not proc_control.priority_allowed(exe, cmd):
+        raise proc_control.ProcError(
+            "That program is part of the system and cannot be reprioritised.")
     nice = proc_control.level_nice(level)
     level = str(level).strip().lower()
     conn = DB.get_connection()
@@ -163,7 +169,9 @@ def _matches(rule, exe, cmd):
     if real != rule["match_exe"] and exe != rule["match_exe"]:
         return False
     needle = rule.get("match_cmd") or ""
-    if needle and not cmd.startswith(needle):
+    if not needle or not cmd.startswith(needle):
+        return False
+    if not proc_control.priority_allowed(rule["match_exe"], cmd):
         return False
     return True
 

@@ -72,7 +72,7 @@
           '<span class="srvd-muted mem-count" id="mem-count">Sampling...</span>' +
         '</div>' +
         '<div class="srvd-toolbar-right">' +
-          '<span class="srvd-muted mem-hint">Right-click a process for actions</span>' +
+          '<span class="srvd-muted mem-hint">Right-click or tap a process for actions</span>' +
         '</div>' +
       '</div>' +
       '<div class="srvd-table-wrap">' +
@@ -118,6 +118,10 @@
       el.addEventListener('input', onInput);
       el.addEventListener('click', onClick);
       el.addEventListener('contextmenu', onContextMenu);
+      if(window.matchMedia && window.matchMedia('(pointer: coarse)').matches){
+        // A tap on a row opens the same action menu as a right click.
+        el.addEventListener('click', onContextMenu);
+      }
       el.addEventListener('keydown', onKeyDown);
     }
     syncSortHeaders();
@@ -556,7 +560,7 @@
       const r = await api(killUrl(), {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pid:proc.pid, confirm:proc.pid})
+        body:JSON.stringify({pid:proc.pid, confirm:proc.pid, start:proc.start})
       });
       if(!r) return;
       let data = {};

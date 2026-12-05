@@ -163,7 +163,7 @@
       '<div id="net-alerts"></div>' +
       '<div class="srvd-net-tap-slot" id="net-tap-slot" hidden></div>' +
       '<div class="srvd-table-wrap">' +
-        '<table class="srvd-net-table" id="net-table" title="Right-click a row for actions">' +
+        '<table class="srvd-net-table" id="net-table" title="Right-click or tap a row for actions">' +
           '<thead><tr>' +
             '<th class="srvd-net-proto">Proto</th>' +
             '<th>Local</th>' +
@@ -185,6 +185,11 @@
     const body = el('net-rows');
     if(body){
       body.addEventListener('contextmenu', function(ev){ openMenu(ev, s); });
+      if(window.matchMedia && window.matchMedia('(pointer: coarse)').matches){
+        // A tap opens the same row menu as a right click, so Kill, Tap and
+        // the forward actions are reachable on a phone.
+        body.addEventListener('click', function(ev){ openMenu(ev, s); });
+      }
       body.addEventListener('dblclick', function(ev){
         const tr = ev.target.closest('tr[data-net-key]');
         if(tr && tr._conn) showDetails(SrvDetail.ctx(), tr._conn);
@@ -661,6 +666,11 @@
     if(ip.indexOf('127.') === 0) return false;
     if(ip.indexOf('169.254.') === 0) return false;
     if(ip.indexOf('fe80:') === 0) return false;
+    if(ip.indexOf('10.') === 0) return false;
+    if(ip.indexOf('192.168.') === 0) return false;
+    if(ip.indexOf('fc') === 0 || ip.indexOf('fd') === 0) return false;
+    const priv = /^172\.(\d+)\./.exec(ip);
+    if(priv){ const second = Number(priv[1]); if(second >= 16 && second <= 31) return false; }
     return true;
   }
 
@@ -730,6 +740,11 @@
       const data = await readJSON(response);
       if(!response.ok){
         SrvDetail.toast((data && data.error) || 'The peer could not be blocked.', 'err');
+        return;
+      }
+      if(data && data.applied === false){
+        SrvDetail.toast((data.detail || 'The block was recorded, but the firewall did not apply it.'),
+          'err');
         return;
       }
       SrvDetail.toast('Blocked ' + ip + '.', 'ok');
