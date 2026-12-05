@@ -1,0 +1,4044 @@
+/* ==========================================================================
+   Neo theme for the Argus management panel
+   Warm paper surfaces, flat 1px borders, low radii, one clay accent.
+   Loaded after dash.css, srvd_shell.css and the feature sheets, so it only
+   overrides what makes the panel look like the reference design.
+   Everything is activated by html[data-style="neo"]. Mode stays on
+   data-theme="light|dark".
+   ========================================================================== */
+
+/* ---- tokens -------------------------------------------------------------- */
+[data-style="neo"] {
+  --black: #23221e;
+  --white: #fbfaf6;
+  --gray-50: #f0eee6;
+  --gray-100: #e9e6dc;
+  --gray-200: #e4e1d5;
+  --gray-300: #d5d0c1;
+  --gray-400: #938d7f;
+  --gray-500: #736e62;
+  --gray-600: #5d584d;
+  --gray-700: #4a473f;
+  --gray-800: #2f2c27;
+  --accent: #bd5b3d;
+  --accent-soft: rgba(189, 91, 61, 0.10);
+  --neo-accent-ink: #a34a2b;
+  --danger: #b4402e;
+  --success: #3f7d52;
+  --warn: #9a6a16;
+  --info: #3f6079;
+  --bg: #f4f3ed;
+  --text: #23221e;
+  --ring: rgba(189, 91, 61, 0.40);
+  --shadow: 0 1px 2px rgba(35, 34, 30, 0.05);
+  --shadow-sm: 0 1px 1px rgba(35, 34, 30, 0.04);
+  --font: 'Noto Serif', Georgia, 'Times New Roman', serif;
+  --display: 'Oxanium', 'Noto Serif', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', 'SFMono-Regular', 'Consolas', 'Liberation Mono', monospace;
+  --on-accent: #fffaf7;
+  --neo-on-danger: #fff8f5;
+  --neo-scrim: rgba(35, 34, 30, 0.30);
+  --neo-pop-shadow: 0 8px 20px -12px rgba(35, 34, 30, 0.45);
+  color-scheme: light;
+}
+
+[data-style="neo"][data-theme="dark"] {
+  --black: #ece9e0;
+  --white: #262521;
+  --gray-50: #2a2823;
+  --gray-100: #2f2d28;
+  --gray-200: #37342d;
+  --gray-300: #453f37;
+  --gray-400: #7c766a;
+  --gray-500: #9c968a;
+  --gray-600: #b3ada0;
+  --gray-700: #c6c1b4;
+  --gray-800: #dedad0;
+  --accent: #d47a57;
+  --accent-soft: rgba(212, 122, 87, 0.14);
+  --neo-accent-ink: #e0906e;
+  --danger: #e0765c;
+  --success: #77b98d;
+  --warn: #dcae5e;
+  --info: #8fb3cc;
+  --bg: #1e1d1b;
+  --text: #ece9e0;
+  --ring: rgba(212, 122, 87, 0.45);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.22);
+  --on-accent: #241a13;
+  --neo-on-danger: #241a13;
+  --neo-scrim: rgba(0, 0, 0, 0.42);
+  --neo-pop-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.65);
+  color-scheme: dark;
+}
+
+/* ---- base ---------------------------------------------------------------- */
+[data-style="neo"] body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-style="neo"] body.mgmt {
+  background: var(--bg);
+  color: var(--black);
+}
+
+[data-style="neo"] a {
+  color: var(--neo-accent-ink);
+  text-decoration: none;
+}
+
+[data-style="neo"] a:hover {
+  color: var(--neo-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-style="neo"] code,
+[data-style="neo"] pre,
+[data-style="neo"] kbd,
+[data-style="neo"] .mono {
+  font-family: var(--mono);
+}
+
+[data-style="neo"] code {
+  padding: 1px 5px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--gray-700);
+  font-size: 0.9em;
+}
+
+[data-style="neo"] pre {
+  padding: 12px 14px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+  color: var(--black);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow: auto;
+}
+
+[data-style="neo"] ::selection {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+[data-style="neo"] :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+[data-style="neo"] input[type="checkbox"],
+[data-style="neo"] input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+[data-style="neo"] * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gray-300) transparent;
+}
+
+[data-style="neo"] ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+[data-style="neo"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-style="neo"] ::-webkit-scrollbar-thumb {
+  background: var(--gray-300);
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+[data-style="neo"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--gray-400);
+  background-clip: content-box;
+}
+
+/* ---- top chrome ---------------------------------------------------------- */
+[data-style="neo"] .mgmt-top {
+  height: 58px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .mgmt-brand {
+  gap: 9px;
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+[data-style="neo"] .mgmt-crest {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .mgmt-crest .ic {
+  width: 18px;
+  height: 18px;
+}
+
+[data-style="neo"] .mgmt-tabs {
+  gap: 4px;
+  margin-left: 12px;
+}
+
+[data-style="neo"] .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 33px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background 0.13s, color 0.13s, border-color 0.13s;
+}
+
+[data-style="neo"] .tab-btn:hover {
+  border-color: var(--gray-200);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .tab-btn.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: none;
+}
+
+[data-style="neo"] .tab-btn .ic {
+  width: 14px;
+  height: 14px;
+}
+
+[data-style="neo"] .status-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
+}
+
+[data-style="neo"] .status-dot.off {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+
+[data-style="neo"] .theme-btn {
+  height: 33px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--gray-700);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+[data-style="neo"] .theme-btn {
+  width: 33px;
+  height: 33px;
+  padding: 0;
+}
+
+[data-style="neo"] .theme-btn:hover {
+  border-color: var(--accent);
+  background: var(--gray-50);
+  color: var(--accent);
+}
+
+[data-style="neo"] .nav-badge {
+  background: var(--danger);
+  color: var(--neo-on-danger);
+  font-family: var(--display);
+  font-weight: 600;
+}
+
+[data-style="neo"] .db-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 33px;
+  padding: 0 12px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: none;
+  transition: background 0.13s, border-color 0.13s, color 0.13s;
+}
+
+[data-style="neo"] .db-action-btn:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .db-action-btn[aria-expanded="true"] {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .db-action-btn .ic {
+  width: 13px;
+  height: 13px;
+}
+
+[data-style="neo"] .db-action-btn.merge-danger {
+  color: var(--danger) !important;
+}
+
+/* account chip */
+[data-style="neo"] .acct-btn {
+  gap: 8px;
+  padding: 3px 11px 3px 3px;
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--gray-800);
+  box-shadow: none;
+}
+
+[data-style="neo"] .acct-btn:hover {
+  border-color: var(--gray-300);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .acct-face {
+  background: color-mix(in srgb, var(--accent) 16%, var(--white));
+  color: var(--accent);
+}
+
+[data-style="neo"] .acct-name {
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+[data-style="neo"] .acct-role {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .acct-btn.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .acct-btn.active .acct-face {
+  background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .acct-btn.active .acct-role {
+  color: color-mix(in srgb, var(--on-accent) 74%, transparent);
+}
+
+[data-style="neo"] .acct-btn.active .acct-name {
+  color: var(--on-accent);
+}
+
+/* mobile app bar */
+[data-style="neo"] .mobile-tabbar {
+  border-top: 1px solid var(--gray-200);
+  background: var(--white);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-style="neo"] .mtab {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
+[data-style="neo"] .mtab.active {
+  color: var(--accent);
+}
+
+[data-style="neo"] .mtab.active::before {
+  width: 26px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--accent);
+}
+
+[data-style="neo"] .mtab.active .ic {
+  transform: none;
+}
+
+/* ---- sign in ------------------------------------------------------------- */
+[data-style="neo"] body.login {
+  padding: 24px;
+  background: var(--bg);
+}
+
+[data-style="neo"] body.login .box {
+  max-width: 380px;
+  padding: 34px 32px 28px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] body.login .crest {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 18px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] body.login .crest svg {
+  width: 22px;
+  height: 22px;
+}
+
+[data-style="neo"] body.login .brand {
+  margin-bottom: 24px;
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+[data-style="neo"] body.login .fg {
+  margin-bottom: 15px;
+}
+
+[data-style="neo"] body.login .fl {
+  margin-bottom: 5px;
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] body.login .fi {
+  height: 33px;
+  padding: 0 11px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+[data-style="neo"] body.login .fi:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+[data-style="neo"] body.login .fi.code {
+  font-size: 14px;
+  letter-spacing: 0.2em;
+}
+
+[data-style="neo"] body.login .btn2 {
+  height: 33px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+[data-style="neo"] body.login .btn2:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--black));
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--black));
+}
+
+[data-style="neo"] body.login .btn2:disabled {
+  opacity: 0.5;
+}
+
+[data-style="neo"] body.login .err {
+  margin-top: 14px;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] body.login .okmsg {
+  margin-top: 14px;
+  color: var(--success);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+[data-style="neo"] body.login .viewhead {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+[data-style="neo"] body.login .note {
+  margin-bottom: 20px;
+  color: var(--gray-500);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+[data-style="neo"] body.login .alt {
+  margin-top: 16px;
+}
+
+[data-style="neo"] body.login .linkbtn {
+  padding: 5px 7px;
+  border-radius: 5px;
+  color: var(--gray-500);
+  font-family: var(--font);
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--gray-300);
+}
+
+[data-style="neo"] body.login .linkbtn:hover {
+  color: var(--neo-accent-ink);
+  text-decoration-color: var(--neo-accent-ink);
+}
+
+[data-style="neo"] body.login .linkbtn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  color: var(--neo-accent-ink);
+}
+
+/* ---- panes, headings, empty states -------------------------------------- */
+[data-style="neo"] .pane-scroll {
+  padding: 22px 26px;
+}
+
+[data-style="neo"] .mgmt-h2 {
+  margin: 22px 0 12px;
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+[data-style="neo"] .empty-state {
+  padding: 18px 0;
+  color: var(--gray-500);
+  font-size: 12px;
+}
+
+[data-style="neo"] .detail-denied {
+  color: var(--gray-600);
+  font-size: 12.5px;
+}
+
+[data-style="neo"] .detail-denied .ic {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .detail-denied-sub {
+  color: var(--gray-500);
+}
+
+/* ---- server overview ----------------------------------------------------- */
+[data-style="neo"] .srv-grid {
+  gap: 14px;
+}
+
+[data-style="neo"] .metric-card {
+  padding: 16px 18px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .metric-clickable:hover {
+  border-color: var(--gray-300);
+  background: var(--gray-50);
+  box-shadow: none;
+}
+
+[data-style="neo"] .metric-clickable:active {
+  box-shadow: none;
+}
+
+[data-style="neo"] .metric-title {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+[data-style="neo"] .metric-title .ic {
+  color: var(--accent);
+}
+
+[data-style="neo"] .metric-now {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 23px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+[data-style="neo"] .metric-now.net-now {
+  font-size: 17px;
+}
+
+[data-style="neo"] .metric-chart {
+  height: 70px;
+  margin-top: 6px;
+}
+
+[data-style="neo"] .metric-foot {
+  margin-top: 6px;
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .core-bars {
+  gap: 2px;
+  margin-top: 10px;
+}
+
+[data-style="neo"] .core-bar {
+  border-radius: 2px;
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .disk-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .disk-fill {
+  border-radius: 4px;
+}
+
+[data-style="neo"] .device-card {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .device-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+[data-style="neo"] .device-card-head .device-title {
+  font-size: 14px;
+}
+
+[data-style="neo"] .device-sub {
+  color: var(--gray-500);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+[data-style="neo"] .device-live {
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .dev-hero {
+  padding: 13px 15px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .dev-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+[data-style="neo"] .dev-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .dev-os {
+  color: var(--gray-600);
+  font-size: 11px;
+}
+
+[data-style="neo"] .dev-sep {
+  color: var(--gray-300);
+}
+
+[data-style="neo"] .dev-pill {
+  padding: 4px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--gray-700);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .dev-pill .ic {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .dev-group {
+  padding: 12px 14px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .dev-group-head {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+[data-style="neo"] .dev-group-head .ic {
+  color: var(--accent);
+}
+
+[data-style="neo"] .dev-fact-label {
+  color: var(--gray-400);
+  font-family: var(--display);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+}
+
+[data-style="neo"] .dev-fact-value {
+  color: var(--black);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+[data-style="neo"] .dev-fact-value.mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .dev-fact-note {
+  color: var(--gray-500);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .dev-fact-btn,
+[data-style="neo"] .dev-ip {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .dev-fact-btn:hover,
+[data-style="neo"] .dev-ip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+[data-style="neo"] .dev-ip.muted {
+  border-color: var(--gray-200);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .dev-ip-kind {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .dev-ip-value {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+[data-style="neo"] .dev-ip-note {
+  color: var(--gray-500);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .dev-tag {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+[data-style="neo"] .dev-hint {
+  color: var(--gray-400);
+  font-size: 9px;
+}
+
+[data-style="neo"] .dev-details {
+  border-top: 1px solid var(--gray-100);
+}
+
+/* ---- server rail and remote view ---------------------------------------- */
+[data-style="neo"] .srv-rail {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .srv-rail-label {
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+[data-style="neo"] .srv-rail-sub {
+  color: var(--gray-500);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+[data-style="neo"] .srv-chip-wrap {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .srv-chip-wrap:hover {
+  border-color: var(--gray-300);
+  background: var(--white);
+}
+
+[data-style="neo"] .srv-chip-wrap.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--white));
+}
+
+[data-style="neo"] .srv-chip-wrap.down {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--gray-200));
+}
+
+[data-style="neo"] .srv-chip-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .srv-chip-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .srv-chip-actions {
+  border-left: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .srv-chip-btn {
+  border-radius: 5px;
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .srv-chip-btn:hover:not(:disabled) {
+  background: var(--gray-100);
+  color: var(--black);
+}
+
+[data-style="neo"] .remote-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .remote-meta {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .remote-version {
+  color: var(--gray-500);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .remote-version-warn {
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--gray-200));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--warn) 9%, var(--white));
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] .merge-status {
+  padding: 3px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+[data-style="neo"] .merge-identity {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .merge-row {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .merge-row-top {
+  color: var(--black);
+  font-size: 12.5px;
+}
+
+[data-style="neo"] .merge-row-sub {
+  color: var(--gray-500);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .merge-id-line code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+[data-style="neo"] .merge-arrow {
+  color: var(--gray-400);
+}
+
+/* ---- detail windows ------------------------------------------------------ */
+[data-style="neo"] #srv-detail-overlay {
+  background: var(--neo-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-style="neo"] #srv-detail-modal {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--black);
+  box-shadow: none;
+}
+
+[data-style="neo"] #srv-detail-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] #srv-detail-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] #srv-detail-body {
+  padding: 14px 18px;
+}
+
+[data-style="neo"] #srv-detail-body table {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] #srv-detail-body th,
+[data-style="neo"] #srv-detail-body td {
+  padding: 6px 8px;
+}
+
+[data-style="neo"] #srv-detail-body td {
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] #srv-detail-body thead th {
+  border-bottom: 0;
+  background: var(--white);
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  box-shadow:
+    inset 0 -1px 0 var(--gray-200),
+    0 -14px 0 var(--white),
+    0 -15px 0 var(--white);
+}
+
+[data-style="neo"] .net-tools {
+  gap: 8px;
+}
+
+[data-style="neo"] .net-filter {
+  color: var(--gray-700);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .net-search,
+[data-style="neo"] .srvd-search {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .net-search:focus,
+[data-style="neo"] .srvd-search:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+[data-style="neo"] .net-pause {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .net-pause:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .net-pause[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .net-paused-note,
+[data-style="neo"] .net-intro,
+[data-style="neo"] .net-legend {
+  color: var(--gray-500);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .net-rate {
+  color: var(--black);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .net-rate.muted,
+[data-style="neo"] .net-rate.sampling {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .net-newchip {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .net-newtag {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .net-warn {
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--gray-200));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--warn);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .net-warn code {
+  border: 0;
+  background: color-mix(in srgb, var(--warn) 12%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .net-row-new {
+  background: color-mix(in srgb, var(--accent) 6%, var(--white));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+[data-style="neo"] .net-row-closed {
+  opacity: 0.6;
+}
+
+[data-style="neo"] .fb-crumbs {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .fb-row {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .fb-name.dir {
+  color: var(--accent);
+}
+
+[data-style="neo"] .fb-size {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .fb-format {
+  border-radius: 3px;
+  background: var(--gray-100);
+  color: var(--gray-700);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .fb-format.dir {
+  background: transparent;
+  color: var(--gray-500);
+  font-family: var(--font);
+}
+
+[data-style="neo"] .fb-hint {
+  color: var(--gray-500);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .fb-clip {
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--gray-200));
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--gray-700);
+  font-size: 11px;
+}
+
+[data-style="neo"] .fb-clip b {
+  color: var(--black);
+}
+
+[data-style="neo"] .fb-clip-clear {
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .fb-clip-clear:hover {
+  border-color: var(--gray-400);
+  color: var(--black);
+}
+
+[data-style="neo"] .fb-cut {
+  opacity: 0.5;
+}
+
+[data-style="neo"] .fb-row-menu {
+  background: color-mix(in srgb, var(--accent) 6%, var(--white));
+}
+
+[data-style="neo"] .fb-props-row {
+  border-bottom: 1px solid var(--gray-100);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .fb-props-row span {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .fb-props-row b {
+  color: var(--black);
+}
+
+[data-style="neo"] .fb-props-note {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--warn);
+  font-size: 10.5px;
+}
+
+/* ---- detail shell from srvd_shell.css ----------------------------------- */
+[data-style="neo"] .srvd-graph {
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .srvd-graph-title,
+[data-style="neo"] .srvd-section-title {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+[data-style="neo"] .srvd-graph-now {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .srvd-graph-note {
+  color: var(--warn);
+  font-size: 10px;
+}
+
+[data-style="neo"] .srvd-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+[data-style="neo"] .srvd-btn .ic {
+  width: 12px;
+  height: 12px;
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .srvd-btn:hover:not([disabled]) {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .srvd-btn[aria-pressed="true"],
+[data-style="neo"] .srvd-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .srvd-btn.danger {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--gray-200));
+  color: var(--danger);
+}
+
+[data-style="neo"] .srvd-btn[disabled] {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .srvd-muted {
+  color: var(--gray-500);
+  font-size: 11px;
+}
+
+[data-style="neo"] .srvd-note {
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .srvd-note.warn {
+  border-color: color-mix(in srgb, var(--warn) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .srvd-note.err {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--danger) 8%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .srvd-state {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .srvd-state .ic {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .srvd-state.err .empty-state {
+  color: var(--danger);
+}
+
+[data-style="neo"] .srvd-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .srvd-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--gray-100);
+  color: var(--gray-700);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .srvd-row {
+  min-height: 32px;
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .srvd-row:hover {
+  background: color-mix(in srgb, var(--accent) 5%, var(--white));
+}
+
+[data-style="neo"] .srvd-row.menu,
+[data-style="neo"] .srvd-row[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 8%, var(--white));
+}
+
+[data-style="neo"] .srvd-table tbody tr:hover > td {
+  background: color-mix(in srgb, var(--accent) 5%, var(--white));
+}
+
+[data-style="neo"] .srvd-table tbody tr[aria-selected="true"] > td {
+  background: color-mix(in srgb, var(--accent) 8%, var(--white));
+}
+
+[data-style="neo"] .srvd-tap {
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--gray-200));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--white));
+}
+
+[data-style="neo"] .srvd-tap-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .srvd-tap-cell span {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .srvd-tap-cell b {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .srvd-meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .srvd-meter > span {
+  background: var(--accent);
+}
+
+[data-style="neo"] .srvd-copy {
+  border-radius: 4px;
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .srvd-copy:hover {
+  border-color: var(--gray-200);
+  color: var(--accent);
+}
+
+/* ---- context menu and properties drawer --------------------------------- */
+[data-style="neo"] .fb-menu {
+  padding: 4px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  box-shadow: var(--neo-pop-shadow);
+}
+
+[data-style="neo"] .fb-menu-item {
+  padding: 6px 9px;
+  border-radius: 5px;
+  color: var(--black);
+  font-family: var(--font);
+  font-size: 12px;
+}
+
+[data-style="neo"] .fb-menu-item .ic {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .fb-menu-item:hover:not([disabled]),
+[data-style="neo"] .fb-menu-item:focus-visible:not([disabled]) {
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+[data-style="neo"] .fb-menu-item:focus-visible:not([disabled]) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+[data-style="neo"] .fb-menu-item.danger,
+[data-style="neo"] .fb-menu-item.danger .ic {
+  color: var(--danger);
+}
+
+[data-style="neo"] .fb-menu-item[disabled] {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .fb-menu-sep {
+  background: var(--gray-200);
+}
+
+[data-style="neo"] .srvd-props-modal {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .srvd-props-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .srvd-menu {
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  box-shadow: var(--neo-pop-shadow);
+}
+
+/* ---- CPU, memory and network details ----------------------------------- */
+[data-style="neo"] #srv-detail-body .cpu-table th {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] #srv-detail-body .cpu-table th[aria-sort]::after {
+  color: var(--accent);
+}
+
+[data-style="neo"] .cpu-name {
+  color: var(--black);
+  font-weight: 600;
+}
+
+[data-style="neo"] .cpu-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .cpu-prio-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .cpu-empty,
+[data-style="neo"] .mem-empty {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .cpu-conns {
+  font-size: 11px;
+}
+
+[data-style="neo"] .mem-name {
+  color: var(--black);
+  font-weight: 600;
+}
+
+[data-style="neo"] .mem-cmd {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .mem-user {
+  color: var(--gray-600);
+}
+
+[data-style="neo"] .mem-mem b {
+  color: var(--black);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .mem-mem .mem-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .mem-none {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .mem-headline {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .mem-head-label {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .mem-head-value {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 19px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .mem-total span {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+[data-style="neo"] .mem-total b {
+  color: var(--black);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .mem-maps-wrap {
+  border: 1px solid var(--gray-100);
+  border-radius: 5px;
+}
+
+[data-style="neo"] .mem-maps th {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .mem-maps-path {
+  color: var(--black);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .srvd-net-name {
+  color: var(--black);
+  font-weight: 600;
+}
+
+[data-style="neo"] .srvd-net-addr,
+[data-style="neo"] .srvd-net-owner,
+[data-style="neo"] .srvd-net-age {
+  color: var(--gray-600);
+}
+
+[data-style="neo"] .srvd-net-proto {
+  color: var(--gray-500);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .srvd-net-row-menu td {
+  background: color-mix(in srgb, var(--accent) 7%, var(--white));
+}
+
+/* ---- tables -------------------------------------------------------------- */
+[data-style="neo"] table {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] thead tr {
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] th {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--gray-50);
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--gray-100);
+  color: var(--black);
+}
+
+[data-style="neo"] tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 5%, var(--white));
+}
+
+[data-style="neo"] .db-cell.is-clipped .db-cell-text {
+  border-bottom: 1px dotted var(--gray-400);
+}
+
+[data-style="neo"] .db-cell.db-null .db-cell-text {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .db-cell-text {
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .db-cell-text.wide {
+  max-width: 52ch;
+}
+
+/* ---- upload queue -------------------------------------------------------- */
+[data-style="neo"] #upload-overlay {
+  background: var(--neo-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-style="neo"] #upload-modal {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--black);
+  box-shadow: none;
+}
+
+[data-style="neo"] #upload-head,
+[data-style="neo"] #upload-overall {
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] #upload-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+[data-style="neo"] #upload-sub {
+  color: var(--gray-500);
+  font-size: 11px;
+}
+
+[data-style="neo"] #upload-overall-text {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .upload-meter {
+  background: var(--gray-100);
+}
+
+[data-style="neo"] #upload-overall-bar,
+[data-style="neo"] .upload-bar {
+  background: var(--accent);
+}
+
+[data-style="neo"] .upload-row {
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .upload-name {
+  color: var(--black);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .upload-size {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .upload-track {
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .upload-status {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .upload-row[data-status="uploading"] .upload-status {
+  color: var(--accent);
+}
+
+[data-style="neo"] #upload-foot {
+  border-top: 1px solid var(--gray-200);
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+/* ---- fan control --------------------------------------------------------- */
+[data-style="neo"] .fan-modal {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .fan-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .fan-title .ic {
+  color: var(--accent);
+}
+
+[data-style="neo"] .fan-sub {
+  color: var(--gray-500);
+  font-size: 11px;
+}
+
+[data-style="neo"] .fan-banner {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+  color: var(--gray-700);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .fan-card {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .fan-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .fan-rpm {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 23px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .fan-unit {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .fan-duty {
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .fan-note {
+  color: var(--gray-400);
+  font-size: 9px;
+}
+
+[data-style="neo"] .fan-bar {
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .fan-modes {
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .fan-seg {
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .fan-seg + .fan-seg {
+  border-left: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .fan-seg[aria-pressed="true"] {
+  background: var(--white);
+  color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+[data-style="neo"] .fan-slider-label {
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+[data-style="neo"] .fan-slider-val {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .fan-restart.is-loud {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .fan-foot {
+  border-top: 1px solid var(--gray-100);
+  color: var(--gray-400);
+  font-size: 9px;
+}
+
+/* ---- dialogs, toasts, QR ------------------------------------------------ */
+[data-style="neo"] .app-modal-overlay {
+  background: var(--neo-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-style="neo"] .app-modal {
+  padding: 22px;
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--black);
+  box-shadow: none;
+}
+
+[data-style="neo"] .app-modal-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .app-modal-msg {
+  color: var(--gray-600);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+[data-style="neo"] .app-modal-btn {
+  height: 33px;
+  padding: 0 15px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .app-modal-btn:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  opacity: 1;
+}
+
+[data-style="neo"] .app-modal-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .app-modal-btn.danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--neo-on-danger);
+}
+
+[data-style="neo"] .app-dialog {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .app-dialog-mark {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .app-dialog-overlay:not(.is-danger) .app-dialog-mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+[data-style="neo"] .app-dialog .app-modal-msg {
+  color: var(--gray-600);
+  font-size: 12px;
+}
+
+[data-style="neo"] .app-dialog-input {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+[data-style="neo"] .app-toast-wrap {
+  gap: 8px;
+}
+
+[data-style="neo"] .app-toast {
+  min-width: 232px;
+  padding: 11px 14px;
+  border: 1px solid var(--gray-300);
+  border-left: 3px solid var(--gray-400);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--font);
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: var(--neo-pop-shadow);
+}
+
+[data-style="neo"] .app-toast.ok {
+  border-left-color: var(--success);
+  background: var(--white);
+  color: var(--black);
+}
+
+[data-style="neo"] .app-toast.err {
+  border-left-color: var(--danger);
+  background: var(--white);
+  color: var(--black);
+}
+
+[data-style="neo"] .app-toast.info {
+  border-left-color: var(--info);
+  background: var(--white);
+  color: var(--black);
+}
+
+[data-style="neo"] #qr-lightbox {
+  background: var(--neo-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-style="neo"] #qr-lightbox .qr-card {
+  border: 1px solid var(--gray-300);
+  border-radius: 10px;
+  background: #ffffff;
+  color: #23221e;
+  box-shadow: none;
+}
+
+[data-style="neo"] #qr-lightbox .qr-img-wrap {
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+[data-style="neo"] #qr-lb-label {
+  font-family: var(--display);
+  font-weight: 600;
+}
+
+[data-style="neo"] #qr-lb-addr {
+  border-radius: 5px;
+  background: #f4f3ed;
+  color: #23221e;
+  font-family: var(--mono);
+}
+
+/* ---- config: cards and forms -------------------------------------------- */
+[data-style="neo"] .config-menu {
+  gap: 14px;
+}
+
+[data-style="neo"] .config-card {
+  gap: 8px;
+  padding: 18px 18px 16px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+  transition: border-color 0.13s, background 0.13s;
+}
+
+[data-style="neo"] .config-card:hover {
+  border-color: var(--gray-300);
+  background: var(--gray-50);
+  box-shadow: none;
+}
+
+[data-style="neo"] .config-card:active {
+  transform: none;
+}
+
+[data-style="neo"] .config-card .ic {
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
+}
+
+[data-style="neo"] .config-card-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .config-card-desc {
+  color: var(--gray-500);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] .config-back {
+  margin-bottom: 16px;
+}
+
+[data-style="neo"] .cfg-card {
+  max-width: 560px;
+  padding: 22px 24px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .cfg-card-wide {
+  max-width: 720px;
+}
+
+[data-style="neo"] .settings-subtitle {
+  margin-bottom: 24px;
+  color: var(--gray-500);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+[data-style="neo"] .field-group {
+  margin-bottom: 18px;
+}
+
+[data-style="neo"] .field-label {
+  margin-bottom: 5px;
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .field-hint {
+  margin-bottom: 6px;
+  color: var(--gray-500);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] .field-input {
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 12px;
+  box-shadow: none;
+  transition: border-color 0.13s, box-shadow 0.13s;
+}
+
+[data-style="neo"] input.field-input,
+[data-style="neo"] select.field-input {
+  height: 33px;
+  padding: 0 11px;
+}
+
+[data-style="neo"] textarea.field-input {
+  min-height: 72px;
+  padding: 9px 11px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+[data-style="neo"] .field-input::placeholder {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .field-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+[data-style="neo"] select {
+  padding: 6px 10px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--font);
+  font-size: 12px;
+}
+
+[data-style="neo"] select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+[data-style="neo"] .save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 33px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: none;
+  transition: background 0.13s, border-color 0.13s;
+}
+
+[data-style="neo"] .save-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--black));
+  background: color-mix(in srgb, var(--accent) 88%, var(--black));
+  filter: none;
+}
+
+[data-style="neo"] .save-btn:active {
+  transform: none;
+}
+
+[data-style="neo"] .save-btn:disabled {
+  opacity: 0.5;
+}
+
+[data-style="neo"] .save-feedback {
+  margin-top: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] .save-feedback.ok {
+  color: var(--success);
+}
+
+[data-style="neo"] .save-feedback.err {
+  color: var(--danger);
+}
+
+[data-style="neo"] .save-feedback.info {
+  color: var(--gray-600);
+}
+
+[data-style="neo"] .save-feedback.warn {
+  color: var(--warn);
+}
+
+[data-style="neo"] .cfg-running {
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+[data-style="neo"] .cfg-running strong {
+  color: var(--black);
+}
+
+[data-style="neo"] .cfg-warn {
+  color: var(--danger);
+}
+
+[data-style="neo"] .host-chips {
+  gap: 5px;
+}
+
+[data-style="neo"] .host-chip {
+  padding: 4px 9px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .host-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+[data-style="neo"] .perm-check {
+  color: var(--black);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+[data-style="neo"] .perm-check input {
+  width: 15px;
+  height: 15px;
+}
+
+[data-style="neo"] .db-add-row-form {
+  padding: 13px;
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .db-add-row-form input {
+  min-width: 120px;
+  height: 33px;
+  padding: 0 10px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .page-info {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .db-row-actions .db-action-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .nu-actions {
+  gap: 8px;
+}
+
+/* ---- grants -------------------------------------------------------------- */
+[data-style="neo"] .grant-group {
+  padding: 6px 14px 9px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .grant-legend {
+  padding: 0 6px;
+  color: var(--accent);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] .grant-row {
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .grant-label {
+  color: var(--black);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .grant-help {
+  color: var(--gray-500);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+[data-style="neo"] .grant-row-toggle:hover .grant-label {
+  color: var(--accent);
+}
+
+[data-style="neo"] .grant-row-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+
+[data-style="neo"] .grant-row-choice {
+  gap: 8px;
+}
+
+[data-style="neo"] .grant-seg-group {
+  gap: 6px;
+}
+
+[data-style="neo"] .grant-seg {
+  padding: 6px 12px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .grant-seg:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .grant-seg.on,
+[data-style="neo"] .grant-seg:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .grant-seg:active {
+  transform: none;
+}
+
+[data-style="neo"] .grant-on {
+  color: var(--success);
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .grant-off {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .grant-seg-on {
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--display);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .staff-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .staff-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .staff-full {
+  color: var(--gray-500);
+  font-family: var(--font);
+  font-size: 11px;
+}
+
+[data-style="neo"] .staff-grants {
+  color: var(--gray-500);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+[data-style="neo"] .staff-actions {
+  gap: 5px;
+}
+
+[data-style="neo"] .staff-del {
+  color: var(--danger);
+}
+
+[data-style="neo"] .staff-del:hover {
+  border-color: var(--danger);
+}
+
+[data-style="neo"] .nu-server-block {
+  border-top: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .user-server-row {
+  border-bottom: 1px solid var(--gray-100);
+}
+
+[data-style="neo"] .user-server-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .user-server-host {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .us-check {
+  color: var(--gray-700);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .us-access {
+  color: var(--black);
+  font-weight: 600;
+  border-right: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .user-server-terminal {
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+[data-style="neo"] .merge-allow {
+  padding: 5px 11px;
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .merge-locked {
+  border: 1px solid color-mix(in srgb, var(--success) 30%, var(--gray-200));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--success) 8%, var(--white));
+  color: var(--success);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .merge-version-warn {
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--gray-200));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--warn);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .merge-version-tag {
+  color: var(--gray-500) !important;
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .merge-err {
+  color: var(--danger);
+  font-size: 10px;
+}
+
+/* ---- proxy, firewall, tunnel -------------------------------------------- */
+[data-style="neo"] .px-card-head {
+  gap: 14px;
+}
+
+[data-style="neo"] .px-stream-note {
+  padding: 10px 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-size: 11px;
+}
+
+[data-style="neo"] .px-check-grid {
+  border-top: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .px-check-row {
+  padding: 8px 2px;
+}
+
+[data-style="neo"] .px-check-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+}
+
+[data-style="neo"] .px-toggle-row {
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .px-switch-track {
+  border: 1px solid var(--gray-300);
+  background: var(--gray-200);
+}
+
+[data-style="neo"] .px-switch-knob {
+  top: 4px;
+  left: 4px;
+  width: 14px;
+  height: 14px;
+  border: 1px solid color-mix(in srgb, var(--black) 14%, transparent);
+  background: var(--on-accent);
+  box-shadow: none;
+}
+
+[data-style="neo"] .px-switch input:checked ~ .px-switch-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+[data-style="neo"] .px-switch input:checked ~ .px-switch-track .px-switch-knob {
+  transform: translateX(18px);
+}
+
+[data-style="neo"] .px-location {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .px-location::before {
+  width: 3px;
+  background: var(--accent);
+}
+
+[data-style="neo"] .px-location-head {
+  padding: 12px 15px 11px 19px;
+  border-bottom: 1px dashed var(--gray-200);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .px-location-kicker {
+  color: var(--accent);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] .px-location-path,
+[data-style="neo"] .px-location-target {
+  padding: 3px 7px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .px-location-target {
+  color: var(--gray-600);
+}
+
+[data-style="neo"] .px-location-remove {
+  border-radius: 5px;
+  color: var(--danger);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .px-location-remove:hover {
+  background: color-mix(in srgb, var(--danger) 8%, var(--white));
+}
+
+[data-style="neo"] .px-location-body {
+  padding: 15px 17px 4px 19px;
+}
+
+[data-style="neo"] .px-location-step-card {
+  padding: 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .px-location-step {
+  width: 24px;
+  height: 24px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .px-location-step-label {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .px-location-scheme {
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 8.5px;
+}
+
+[data-style="neo"] .px-location-connector {
+  color: var(--accent);
+}
+
+[data-style="neo"] .px-location-connector span {
+  border-top: 1px dashed var(--gray-300);
+}
+
+[data-style="neo"] .px-location-connector .ic {
+  border: 1px solid var(--gray-200);
+  background: var(--white);
+}
+
+[data-style="neo"] .px-location-options {
+  border-top: 1px dashed var(--gray-200);
+}
+
+[data-style="neo"] .px-location-options-head {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .px-location-options-hint {
+  color: var(--gray-400);
+  font-family: var(--font);
+  font-size: 10px;
+}
+
+[data-style="neo"] .px-location-toggle {
+  padding: 8px 9px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--white);
+}
+
+[data-style="neo"] .px-location-toggle:hover {
+  border-color: var(--gray-300);
+}
+
+[data-style="neo"] .px-location-toggle:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--gray-200));
+  background: var(--accent-soft);
+}
+
+[data-style="neo"] .px-location-toggle-icon {
+  border-radius: 5px;
+  background: var(--gray-100);
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .px-location-toggle-copy b {
+  color: var(--black);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .px-location-toggle-copy small {
+  color: var(--gray-500);
+  font-size: 9px;
+}
+
+[data-style="neo"] .px-location-toggle-check {
+  border: 1px solid var(--gray-300);
+}
+
+[data-style="neo"] .px-location-toggle input:checked ~ .px-location-toggle-icon {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .px-location-toggle input:checked ~ .px-location-toggle-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .proxy-host {
+  padding: 11px 13px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+}
+
+[data-style="neo"] .proxy-host-domain {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .proxy-host-target {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .proxy-host-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+[data-style="neo"] .proxy-host-badge.managed {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+[data-style="neo"] .proxy-host-meta {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .proxy-host-readonly {
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+[data-style="neo"] .proxy-host.editing {
+  border-color: var(--accent);
+}
+
+[data-style="neo"] .px-fw-status {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-size: 11px;
+}
+
+[data-style="neo"] .px-fw-legend {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] .px-fw-rule,
+[data-style="neo"] .px-fw-block {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+}
+
+[data-style="neo"] .px-fw-rule-port,
+[data-style="neo"] .px-fw-block-ip {
+  color: var(--black);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+[data-style="neo"] .px-fw-rule-note,
+[data-style="neo"] .px-fw-block-why {
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+[data-style="neo"] .px-fw-auto {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .cf-version {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .cf-missing {
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--gray-200));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--black);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .cf-step {
+  border-top: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .cf-step-n {
+  width: 22px;
+  height: 22px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .cf-step.cf-done .cf-step-n {
+  background: color-mix(in srgb, var(--success) 14%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .cf-step-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .cf-state {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+[data-style="neo"] .cf-link-note {
+  color: var(--gray-600);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .cf-link-box {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .cf-link {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .cf-row {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .cf-row-name {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .cf-row-sub {
+  color: var(--gray-500);
+  font-size: 10px;
+}
+
+[data-style="neo"] .cf-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+[data-style="neo"] .cf-arrow {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .cf-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+[data-style="neo"] .mc-creds {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .mc-k {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .mc-v {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .mc-copy {
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .mc-copy:hover {
+  border-color: var(--gray-400);
+  color: var(--black);
+}
+
+[data-style="neo"] .mc-pending {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .mc-working {
+  color: var(--gray-600);
+  font-size: 11px;
+}
+
+[data-style="neo"] .dns-v {
+  font-family: var(--mono);
+}
+
+/* ---- account pane -------------------------------------------------------- */
+[data-style="neo"] .acct-id-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .acct-id-sub {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .acct-role-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+}
+
+[data-style="neo"] .acct-pic {
+  border-top: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .acct-facts {
+  gap: 8px 18px;
+}
+
+[data-style="neo"] .acct-facts dt {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+[data-style="neo"] .acct-facts dd {
+  color: var(--black);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .codes-box {
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent-soft);
+}
+
+[data-style="neo"] .codes-title {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .codes-note {
+  color: var(--gray-700);
+  font-size: 11px;
+}
+
+[data-style="neo"] .codes-list .n {
+  color: var(--gray-500);
+  font-family: var(--mono);
+}
+
+[data-style="neo"] .codes-list .c {
+  color: var(--black);
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+
+/* ---- logs ---------------------------------------------------------------- */
+[data-style="neo"] .log-cat-tabs {
+  gap: 5px;
+}
+
+[data-style="neo"] .log-cat-tab {
+  height: 33px;
+  padding: 0 14px;
+  border: 1px solid var(--gray-300);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+[data-style="neo"] .log-cat-tab:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .log-cat-tab.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .sec-range-row {
+  gap: 10px;
+}
+
+[data-style="neo"] .sec-range-label {
+  color: var(--gray-500);
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+[data-style="neo"] .sec-section-btn.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---- mail ---------------------------------------------------------------- */
+[data-style="neo"] .mail-bar {
+  gap: 9px;
+}
+
+[data-style="neo"] .mail-box-pick {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+[data-style="neo"] .mail-count {
+  background: var(--danger);
+  color: var(--neo-on-danger);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .mail-split {
+  gap: 14px;
+}
+
+[data-style="neo"] .mail-list,
+[data-style="neo"] .mail-read {
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--white);
+}
+
+[data-style="neo"] .mail-item {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--gray-100);
+  background: var(--white);
+  color: var(--black);
+}
+
+[data-style="neo"] .mail-item:hover {
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .mail-item.active {
+  background: color-mix(in srgb, var(--accent) 8%, var(--white));
+}
+
+[data-style="neo"] .mail-item-who {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-item-when {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+[data-style="neo"] .mail-item-subject {
+  color: var(--black);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-item-preview {
+  color: var(--gray-500);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .mail-read {
+  padding: 19px 21px;
+}
+
+[data-style="neo"] .mail-read-nothing {
+  color: var(--gray-500);
+  font-size: 12px;
+}
+
+[data-style="neo"] .mail-read-nothing b {
+  color: var(--gray-700);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-read-subject {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-read-meta {
+  border-bottom: 1px solid var(--gray-200);
+}
+
+[data-style="neo"] .mail-read-body {
+  color: var(--black);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+[data-style="neo"] .mail-route {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+[data-style="neo"] .mail-avatar {
+  background: color-mix(in srgb, var(--accent) 16%, var(--white));
+  color: var(--accent);
+  font-family: var(--display);
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-who-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .mail-who-addr {
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .mail-from {
+  padding: 10px 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .mail-body-input {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+[data-style="neo"] .mail-dns {
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+}
+
+[data-style="neo"] .mail-empty-note {
+  border: 1px dashed var(--gray-300);
+  border-radius: 7px;
+  background: var(--gray-50);
+  color: var(--gray-600);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+[data-style="neo"] .mail-setup-grid {
+  gap: 14px;
+}
+
+[data-style="neo"] #mail-main:not([hidden]) ~ #mail-setup {
+  border-top: 1px solid var(--gray-200);
+}
+
+/* ---- terminal ------------------------------------------------------------ */
+[data-style="neo"] .term-tabs {
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .term-tab {
+  padding: 6px 10px;
+  border: 1px solid var(--gray-200);
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 11px;
+}
+
+[data-style="neo"] .term-tab:hover {
+  color: var(--black);
+}
+
+[data-style="neo"] .term-tab.active {
+  background: var(--white);
+  color: var(--black);
+  font-weight: 600;
+}
+
+[data-style="neo"] .term-tab .tt-dot {
+  background: var(--gray-300);
+}
+
+[data-style="neo"] .term-tab .tt-dot.on {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 18%, transparent);
+}
+
+[data-style="neo"] .term-tab .tt-x {
+  color: var(--gray-400);
+}
+
+[data-style="neo"] .term-tab .tt-x:hover {
+  background: var(--gray-200);
+  color: var(--danger);
+}
+
+[data-style="neo"] .term-addbtn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+}
+
+[data-style="neo"] .term-addbtn:hover {
+  border-color: var(--accent);
+  background: var(--gray-50);
+  color: var(--accent);
+}
+
+[data-style="neo"] .term-canvas {
+  background: var(--gray-100);
+}
+
+[data-style="neo"] .term-wrap,
+[data-style="neo"] .term-host {
+  background: #1b1a18;
+}
+
+[data-style="neo"][data-theme="dark"] .term-wrap,
+[data-style="neo"][data-theme="dark"] .term-host {
+  background: #141312;
+}
+
+[data-style="neo"] .term-bar {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .term-title {
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+[data-style="neo"] .term-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+[data-style="neo"] .term-status.ok {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+[data-style="neo"] .term-status.dead {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+[data-style="neo"] .term-stay {
+  color: var(--gray-600);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .term-stay input {
+  background: var(--gray-300);
+}
+
+[data-style="neo"] .term-stay input:checked {
+  background: var(--success);
+}
+
+[data-style="neo"] .term-stay input::after {
+  background: var(--on-accent);
+}
+
+[data-style="neo"] .term-clear,
+[data-style="neo"] .term-tool {
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .term-clear:hover,
+[data-style="neo"] .term-tool:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-50);
+  color: var(--black);
+}
+
+[data-style="neo"] .term-tool.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+[data-style="neo"] .term-view-panel {
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .term-view-panel .tvp-field {
+  color: var(--gray-600);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .term-view-panel select {
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--black);
+  font-size: 10.5px;
+}
+
+[data-style="neo"] .term-view-panel .tvp-val {
+  color: var(--gray-700);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+[data-style="neo"] .term-view-panel .tvp-mode {
+  border: 1px solid var(--gray-300);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 10px;
+}
+
+[data-style="neo"] .term-view-panel .tvp-mode:hover {
+  border-color: var(--gray-400);
+  background: var(--gray-100);
+  color: var(--black);
+}
+
+[data-style="neo"] .term-view-panel .tvp-mode.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .term-close:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+[data-style="neo"] .term-copy-btn {
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--display);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+[data-style="neo"] .term-copy-btn:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--black));
+  filter: none;
+}
+
+[data-style="neo"] .term-grip {
+  opacity: 0.3;
+}
+
+/* ---- clay text on light tints ------------------------------------------- */
+[data-style="neo"] .fb-name.dir,
+[data-style="neo"] .cf-link,
+[data-style="neo"] .grant-seg-on,
+[data-style="neo"] .grant-legend,
+[data-style="neo"] .theme-current,
+[data-style="neo"] .dev-tag,
+[data-style="neo"] .net-newchip,
+[data-style="neo"] .net-newtag,
+[data-style="neo"] .proxy-host-badge.managed,
+[data-style="neo"] .px-fw-auto,
+[data-style="neo"] .px-location-kicker,
+[data-style="neo"] .px-location-scheme,
+[data-style="neo"] .cf-badge,
+[data-style="neo"] .acct-role-chip,
+[data-style="neo"] .host-chip:hover,
+[data-style="neo"] .grant-row-toggle:hover .grant-label {
+  color: var(--neo-accent-ink);
+}
+
+[data-style="neo"] .acct-face,
+[data-style="neo"] .mail-avatar {
+  color: var(--neo-accent-ink);
+}
+
+/* ---- component state modifiers ------------------------------------------ */
+[data-style="neo"] .srvd-badge.ok {
+  background: color-mix(in srgb, var(--success) 12%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .srvd-badge.warn {
+  background: color-mix(in srgb, var(--warn) 14%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .srvd-badge.bad {
+  background: color-mix(in srgb, var(--danger) 12%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .srvd-badge.info {
+  background: color-mix(in srgb, var(--info) 12%, var(--white));
+  color: var(--info);
+}
+
+[data-style="neo"] .srvd-pill.high {
+  background: color-mix(in srgb, var(--danger) 12%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .srvd-pill.mid {
+  background: color-mix(in srgb, var(--success) 12%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .srvd-pill.low {
+  background: color-mix(in srgb, var(--warn) 14%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .dev-pill.dev-state-cool {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--success) 10%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .dev-pill.dev-state-warm {
+  border-color: color-mix(in srgb, var(--warn) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--warn) 10%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .dev-pill.dev-state-hot {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--danger) 10%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .dev-fact-value.muted {
+  color: var(--gray-500);
+}
+
+[data-style="neo"] .dev-fact-value.dev-state-cool {
+  color: var(--success);
+}
+
+[data-style="neo"] .dev-fact-value.dev-state-warm {
+  color: var(--warn);
+}
+
+[data-style="neo"] .dev-fact-value.dev-state-hot {
+  color: var(--danger);
+}
+
+[data-style="neo"] .merge-status.connected {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--gray-200));
+  background: color-mix(in srgb, var(--success) 9%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .merge-status.pending {
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--gray-200));
+  background: color-mix(in srgb, var(--warn) 9%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .merge-status.denied,
+[data-style="neo"] .merge-status.down {
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--gray-200));
+  background: color-mix(in srgb, var(--danger) 8%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .merge-status .status-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+
+[data-style="neo"] .merge-status.allowed .status-dot {
+  background: var(--success);
+}
+
+[data-style="neo"] .fan-live .status-dot {
+  width: 6px;
+  height: 6px;
+}
+
+[data-style="neo"] .cf-state.cf-ok {
+  background: color-mix(in srgb, var(--success) 12%, var(--white));
+  color: var(--success);
+}
+
+[data-style="neo"] .cf-state.cf-wait {
+  background: color-mix(in srgb, var(--warn) 14%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .cf-state.cf-bad {
+  background: color-mix(in srgb, var(--danger) 12%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .mail-route.internal {
+  background: color-mix(in srgb, var(--info) 14%, var(--white));
+  color: var(--info);
+}
+
+[data-style="neo"] .mail-route.external {
+  background: color-mix(in srgb, var(--warn) 14%, var(--white));
+  color: var(--warn);
+}
+
+[data-style="neo"] .mail-route.failed {
+  background: color-mix(in srgb, var(--danger) 12%, var(--white));
+  color: var(--danger);
+}
+
+[data-style="neo"] .fan-banner.is-info {
+  border-color: color-mix(in srgb, var(--info) 30%, var(--gray-200));
+  background: color-mix(in srgb, var(--info) 8%, var(--white));
+  color: var(--gray-700);
+}
+
+[data-style="neo"] .fan-banner.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--gray-200));
+  background: color-mix(in srgb, var(--warn) 8%, var(--white));
+  color: var(--gray-700);
+}
+
+[data-style="neo"] .fan-banner.is-info > .ic {
+  color: var(--info);
+}
+
+[data-style="neo"] .fan-banner.is-warn > .ic {
+  color: var(--warn);
+}
+
+[data-style="neo"] .grant-row:last-child,
+[data-style="neo"] .staff-row:last-child,
+[data-style="neo"] .user-server-row:last-child,
+[data-style="neo"] .px-toggle-row:last-child,
+[data-style="neo"] .mail-item:last-child,
+[data-style="neo"] .upload-row:last-child {
+  border-bottom: none;
+}
+
+/* ---- accent filled controls, explicit foreground ------------------------ */
+[data-style="neo"] .tab-btn.active,
+[data-style="neo"] .save-btn,
+[data-style="neo"] .net-pause[aria-pressed="true"],
+[data-style="neo"] .sec-section-btn.active,
+[data-style="neo"] .log-cat-tab.active,
+[data-style="neo"] .grant-seg.on,
+[data-style="neo"] .grant-seg:has(input:checked),
+[data-style="neo"] .app-modal-btn.primary,
+[data-style="neo"] .term-copy-btn,
+[data-style="neo"] .term-view-panel .tvp-mode.active,
+[data-style="neo"] .fan-restart.is-loud,
+[data-style="neo"] .px-location-step,
+[data-style="neo"] .srvd-btn[aria-pressed="true"],
+[data-style="neo"] .srvd-btn.primary {
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .px-location-toggle input:checked ~ .px-location-toggle-icon,
+[data-style="neo"] .px-location-toggle input:checked ~ .px-location-toggle-check {
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .mgmt-crest,
+[data-style="neo"] .acct-btn.active,
+[data-style="neo"] .acct-btn.active .acct-face,
+[data-style="neo"] .acct-btn.active .acct-name {
+  color: var(--on-accent);
+}
+
+[data-style="neo"] .acct-btn.active .acct-role {
+  color: color-mix(in srgb, var(--on-accent) 74%, transparent);
+}
+
+/* ---- themes picker ------------------------------------------------------- */
+[data-style="neo"] .theme-grid {
+  gap: 12px;
+}
+
+[data-style="neo"] .theme-card {
+  padding: 13px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: none;
+}
+
+[data-style="neo"] .theme-card:hover {
+  border-color: var(--gray-300);
+  background: var(--gray-50);
+  box-shadow: none;
+}
+
+[data-style="neo"] .theme-card:active {
+  transform: none;
+}
+
+[data-style="neo"] .theme-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+[data-style="neo"] .theme-strip {
+  height: 44px;
+  border: 1px solid var(--gray-200);
+  border-radius: 5px;
+}
+
+[data-style="neo"] .theme-card[data-preview="neo"] .theme-strip {
+  --sw-1: #f4f3ed;
+  --sw-2: #fbfaf6;
+  --sw-3: #bd5b3d;
+  --sw-4: #23221e;
+}
+
+[data-style="neo"][data-theme="dark"] .theme-card[data-preview="neo"] .theme-strip {
+  --sw-1: #1e1d1b;
+  --sw-2: #262521;
+  --sw-3: #d47a57;
+  --sw-4: #ece9e0;
+}
+
+[data-style="neo"] .theme-card-name {
+  color: var(--black);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+[data-style="neo"] .theme-current {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+[data-style="neo"] .theme-card-desc {
+  color: var(--gray-500);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+[data-style="neo"] .theme-mode {
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-50);
+}
+
+[data-style="neo"] .theme-mode-btn {
+  height: 33px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--gray-600);
+  font-family: var(--display);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+[data-style="neo"] .theme-mode-btn:hover {
+  background: var(--gray-100);
+  color: var(--black);
+}
+
+[data-style="neo"] .theme-mode-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---- responsive ---------------------------------------------------------- */
+[data-style="neo"] body.mgmt-mobile .mgmt-top {
+  height: 52px;
+  padding: 0 12px;
+}
+
+[data-style="neo"] body.mgmt-mobile .pane-scroll {
+  padding: 14px;
+}
+
+@media (max-width: 900px) {
+  [data-style="neo"] .mgmt-top {
+    gap: 10px;
+    padding: 0 12px;
+  }
+
+  [data-style="neo"] .mgmt-tabs {
+    gap: 2px;
+    margin-left: 4px;
+  }
+
+  [data-style="neo"] .tab-btn {
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  [data-style="neo"] .acct-copy {
+    display: none;
+  }
+
+  [data-style="neo"] .acct-btn {
+    padding: 3px;
+  }
+
+  [data-style="neo"] .mgmt-right > .db-action-btn {
+    width: 33px;
+    padding: 0;
+    justify-content: center;
+    font-size: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  [data-style="neo"] .mgmt-top {
+    height: 56px;
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  [data-style="neo"] .mgmt-brand {
+    font-size: 15px;
+  }
+
+  [data-style="neo"] .mgmt-crest {
+    width: 30px;
+    height: 30px;
+  }
+
+  [data-style="neo"] .pane-scroll {
+    padding: 14px;
+  }
+
+  [data-style="neo"] .srv-grid {
+    gap: 10px;
+  }
+
+  [data-style="neo"] .metric-card {
+    padding: 14px;
+  }
+
+  [data-style="neo"] .device-card,
+  [data-style="neo"] .cfg-card {
+    padding: 16px;
+  }
+
+  [data-style="neo"] .device-card-head {
+    margin-bottom: 10px;
+  }
+
+  [data-style="neo"] .config-menu {
+    gap: 10px;
+  }
+
+  [data-style="neo"] .config-card {
+    padding: 16px;
+  }
+
+  [data-style="neo"] .db-action-btn,
+  [data-style="neo"] .save-btn,
+  [data-style="neo"] .app-modal-btn {
+    min-height: 33px;
+  }
+
+  [data-style="neo"] .srvd-btn,
+  [data-style="neo"] .net-pause,
+  [data-style="neo"] .log-cat-tab {
+    min-height: 32px;
+  }
+
+  [data-style="neo"] .fb-menu {
+    max-width: min(300px, 92vw);
+  }
+
+  [data-style="neo"] #srv-detail-head {
+    padding: 12px 14px;
+  }
+
+  [data-style="neo"] #srv-detail-body {
+    padding: 12px 14px;
+  }
+
+  [data-style="neo"] .srv-chip-wrap {
+    border-radius: 7px;
+  }
+
+  [data-style="neo"] .remote-name {
+    font-size: 18px;
+  }
+
+  [data-style="neo"] .mail-bar {
+    gap: 8px;
+  }
+
+  [data-style="neo"] .mail-read {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  [data-style="neo"] .acct-btn {
+    padding: 3px;
+  }
+
+  [data-style="neo"] .acct-copy {
+    display: none;
+  }
+
+  [data-style="neo"] #upload-overlay {
+    padding: 12px;
+  }
+
+  [data-style="neo"] .fan-modal {
+    border-radius: 10px 10px 0 0;
+  }
+
+  [data-style="neo"] .grant-seg {
+    padding: 6px 10px;
+  }
+
+  [data-style="neo"] .log-cat-tab {
+    padding: 0 11px;
+  }
+}
+
+@media (max-width: 480px) {
+  [data-style="neo"] .metric-now {
+    font-size: 21px;
+  }
+
+  [data-style="neo"] .theme-btn {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* ---- reduced motion ------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  [data-style="neo"] .tab-btn,
+  [data-style="neo"] .db-action-btn,
+  [data-style="neo"] .save-btn,
+  [data-style="neo"] .config-card,
+  [data-style="neo"] .grant-seg,
+  [data-style="neo"] .px-switch-track,
+  [data-style="neo"] .px-switch-knob,
+  [data-style="neo"] .px-location-toggle,
+  [data-style="neo"] .mail-item,
+  [data-style="neo"] .field-input,
+  [data-style="neo"] .app-dialog,
+  [data-style="neo"] .app-toast {
+    transition: none;
+    animation: none;
+  }
+
+  [data-style="neo"] .config-card:active,
+  [data-style="neo"] .grant-seg:active,
+  [data-style="neo"] .app-modal-btn:active,
+  [data-style="neo"] .mtab.active .ic {
+    transform: none;
+  }
+}

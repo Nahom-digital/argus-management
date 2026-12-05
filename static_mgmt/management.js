@@ -148,13 +148,52 @@ async function getJSON(p){ const r=await api(p); return r? r.json():null; }
 function fmtUptime(sec){ sec=Math.max(0,sec|0); const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60);
   if(d) return `${d}d ${h}h ${m}m`; if(h) return `${h}h ${m}m`; return `${m}m`; }
 
-/* ---------------- theme ---------------- */
+/* ---------------- theme ----------------
+   Two independent choices, both kept in this browser only: data-style picks
+   the palette, data-theme picks light or dark. The head bootstrap has already
+   applied both from localStorage before the first paint, so these functions
+   only have to validate, store, and repaint the picker. */
+const THEME_STYLES=['brown','mono','neo'];
+function currentStyle(){
+  const s=document.documentElement.getAttribute('data-style');
+  return THEME_STYLES.indexOf(s)>=0?s:'brown';
+}
+function currentTheme(){
+  return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light';
+}
+function applyStyle(style){
+  const s=THEME_STYLES.indexOf(style)>=0?style:'brown';
+  document.documentElement.setAttribute('data-style',s);
+  // A blocked or full storage must not stop the theme applying.
+  try{ localStorage.setItem('mgmt-style',s); }catch(e){}
+  syncThemePicker();
+}
 function applyTheme(dark){
   document.documentElement.setAttribute('data-theme', dark?'dark':'light');
   const u=$('theme-ic'); if(u) u.setAttribute('href', dark?'#ic-sun':'#ic-moon');
+  try{ localStorage.setItem('theme', dark?'dark':'light'); }catch(e){}
+  syncThemePicker();
 }
-function toggleTheme(){ const dark=document.documentElement.getAttribute('data-theme')!=='dark';
-  applyTheme(dark); localStorage.setItem('theme', dark?'dark':'light'); }
+/* The topbar button and the Themes section do the same thing: toggleTheme just
+   derives the other mode and hands it to applyTheme. */
+function toggleTheme(){ applyTheme(currentTheme()!=='dark'); }
+function setThemeMode(mode){ applyTheme(mode==='dark'); }
+/* The picker in Config is pure markup with aria-pressed, so it is also usable
+   from the keyboard. This repaint is the only thing that has to run when
+   something else changes the mode, such as the topbar button. */
+function syncThemePicker(){
+  const style=currentStyle(), mode=currentTheme();
+  document.querySelectorAll('[data-themepick]').forEach(function(el){
+    const on=el.dataset.themepick===style;
+    el.setAttribute('aria-pressed', on?'true':'false');
+    el.classList.toggle('active', on);
+  });
+  document.querySelectorAll('[data-modepick]').forEach(function(el){
+    const on=el.dataset.modepick===mode;
+    el.setAttribute('aria-pressed', on?'true':'false');
+    el.classList.toggle('active', on);
+  });
+}
 
 /* ---------------- nav ---------------- */
 let CURRENT='server';
@@ -188,6 +227,7 @@ const CONFIG_LOADERS={
   tunnel: loadTunnel,
   firewall: loadFirewall,
   telegram: loadTelegram,
+  themes: syncThemePicker,
 };
 /* The drill-down already replaced the card grid rather than sitting under it.
    What made it look like it opened "at the bottom" was the scroll position:
@@ -4903,7 +4943,7 @@ async function loadPanelActions(c){
   const lvl=$('pa-level')?.value||'', cat=$('pa-cat')?.value||'', q=$('pa-q')?.value||'';
   const d=await getJSON('/api/logs?level='+lvl+'&category='+cat+'&q='+encodeURIComponent(q)+'&limit=400'); if(!d) return;
   const cc=await getJSON('/api/logs/counts');
-  const lvlColor=l=>({INFO:'var(--gray-600)',ACTION:'var(--accent)',WARN:'#b9772a',ERROR:'var(--danger)'}[l]||'var(--gray-600)');
+  const lvlColor=l=>({INFO:'var(--gray-600)',ACTION:'var(--accent)',WARN:'var(--warn)',ERROR:'var(--danger)'}[l]||'var(--gray-600)');
   const rows=(d.logs||[]).map(l=>`<tr>
     <td style="white-space:nowrap;font-size:11px;font-family:var(--mono);color:var(--gray-600);">${esc(l.ts)}</td>
     <td style="font-weight:700;color:${lvlColor(l.level)};">${esc(l.level)}</td>
@@ -4922,8 +4962,8 @@ async function loadPanelActions(c){
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
       <span style="font-size:12px;font-weight:700;padding:3px 9px;border-radius:4px;background:var(--gray-100);">${cc?cc.total:0} total</span>
-      <span style="font-size:12px;padding:3px 9px;border-radius:4px;background:rgba(122,83,38,.12);color:var(--accent);">${b.ACTION||0} actions</span>
-      <span style="font-size:12px;padding:3px 9px;border-radius:4px;background:rgba(185,119,42,.14);color:#b9772a;">${b.WARN||0} warn</span>
+      <span style="font-size:12px;padding:3px 9px;border-radius:4px;background:color-mix(in srgb, var(--accent) 12%, transparent);color:var(--accent);">${b.ACTION||0} actions</span>
+      <span style="font-size:12px;padding:3px 9px;border-radius:4px;background:color-mix(in srgb, var(--warn) 14%, transparent);color:var(--warn);">${b.WARN||0} warn</span>
       <span style="font-size:12px;padding:3px 9px;border-radius:4px;background:color-mix(in srgb, var(--danger) 12%, transparent);color:var(--danger);">${b.ERROR||0} error</span></div>
     <table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Action</th><th>Actor</th><th>Status</th><th>Detail</th></tr></thead>
     <tbody>${rows||'<tr><td colspan="7" style="color:var(--gray-400);text-align:center;">No actions logged yet.</td></tr>'}</tbody></table>`;
@@ -4937,7 +4977,7 @@ async function loadAccessLog(c,page,ipF,pathF){
   const params=new URLSearchParams({page,limit:100}); if(ipF) params.set('ip',ipF); if(pathF) params.set('path',pathF);
   try{
     const d=await (await api('/api/system/access-log?'+params)).json(); const logs=d.logs||[];
-    const methodColor=m=>({GET:'var(--info)',POST:'var(--success)',DELETE:'var(--danger)',PUT:'var(--warn)',PATCH:'#8e44ad'}[m]||'#555');
+    const methodColor=m=>({GET:'var(--info)',POST:'var(--success)',DELETE:'var(--danger)',PUT:'var(--warn)',PATCH:'var(--info)'}[m]||'var(--gray-500)');
     const statusColor=s=>s<300?'var(--success)':s<400?'var(--info)':s<500?'var(--warn)':'var(--danger)';
     const rows=logs.map(r=>{ const ua=r.user_agent||'';
       const browser=ua.match(/Chrome\/[\d.]+/)?'Chrome':ua.match(/Firefox\/[\d.]+/)?'Firefox':ua.match(/Safari\/[\d.]+/)?'Safari':ua.match(/curl/)?'curl':ua.match(/[Pp]ython/)?'Python':ua.match(/bot|crawl|spider/i)?'Bot':ua.slice(0,14)||'n/a';
@@ -4946,7 +4986,7 @@ async function loadAccessLog(c,page,ipF,pathF){
     const totalPages=Math.max(1,Math.ceil((d.total||0)/100));
     const prevBtn=page>1?`<button class="db-action-btn" onclick="loadAccessLog(document.getElementById('sec-content'),${page-1})">← Prev</button>`:'';
     const nextBtn=page<totalPages?`<button class="db-action-btn" onclick="loadAccessLog(document.getElementById('sec-content'),${page+1})">Next →</button>`:'';
-    const activeFilter=(ipF||pathF)?`<span style="background:rgba(41,128,185,0.1);color:var(--info);padding:2px 8px;border-radius:3px;font-size:11px;margin-left:8px;">${ipF?'IP: '+esc(ipF):''}${ipF&&pathF?' · ':''}${pathF?'Path: '+esc(pathF):''} <span style="cursor:pointer;" onclick="loadAccessLog(document.getElementById('sec-content'),1,'','')">× clear</span></span>`:'';
+    const activeFilter=(ipF||pathF)?`<span style="background:color-mix(in srgb, var(--info) 12%, transparent);color:var(--info);padding:2px 8px;border-radius:3px;font-size:11px;margin-left:8px;">${ipF?'IP: '+esc(ipF):''}${ipF&&pathF?' · ':''}${pathF?'Path: '+esc(pathF):''} <span style="cursor:pointer;" onclick="loadAccessLog(document.getElementById('sec-content'),1,'','')">× clear</span></span>`:'';
     c.innerHTML=secHeader('Access Log','access','Every page and API request hitting the server (logins and admin actions included).')+`
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;"><div style="font-size:12px;color:var(--gray-600);"><b>${d.total??0}</b> requests • <b>${d.unique_ips??0}</b> IPs • page ${page}/${totalPages}${activeFilter}</div>
         <div style="margin-left:auto;display:flex;gap:6px;align-items:center;"><input id="al-ip-f" placeholder="Filter IP" value="${escAttr(ipF)}" style="width:120px;padding:5px 8px;border:1px solid var(--gray-200);border-radius:4px;font-size:12px;background:var(--white);color:var(--black);"><input id="al-path-f" placeholder="Filter path" value="${escAttr(pathF)}" style="width:140px;padding:5px 8px;border:1px solid var(--gray-200);border-radius:4px;font-size:12px;background:var(--white);color:var(--black);"><button class="db-action-btn" onclick="loadAccessLog(document.getElementById('sec-content'),1,document.getElementById('al-ip-f').value,document.getElementById('al-path-f').value)">Filter</button>${prevBtn}${nextBtn}</div></div>
@@ -4958,7 +4998,7 @@ async function loadWebSessions(c){
   try{
     const d=await (await api('/api/system/web-sessions?limit=100')).json();
     const rows=(d.sessions||[]).map(s=>{ const isActive=s.status==='active', isExpired=s.status==='expired';
-      const statusLabel=isActive?'<span style="color:var(--success);font-weight:700;">● ACTIVE</span>':isExpired?'<span style="color:var(--warn);">EXPIRED</span>':'<span style="color:#999;">LOGGED OUT</span>';
+      const statusLabel=isActive?'<span style="color:var(--success);font-weight:700;">● ACTIVE</span>':isExpired?'<span style="color:var(--warn);">EXPIRED</span>':'<span style="color:var(--gray-500);">LOGGED OUT</span>';
       const ua=s.user_agent||''; const browser=ua.match(/Chrome\/[\d.]+/)?'Chrome':ua.match(/Firefox\/[\d.]+/)?'Firefox':ua.match(/Safari\/[\d.]+/)?'Safari':ua.slice(0,20)||'n/a';
       return `<tr style="${isActive?'background:color-mix(in srgb, var(--success) 5%, transparent)':''}"><td style="font-family:monospace;font-size:11px;" title="${escAttr(s.session_id)}">${esc((s.session_id||'').slice(0,12))}…</td><td style="font-weight:600;">${esc(s.username)}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${escAttr(s.ip)}')"><b>${esc(s.ip)}</b></td><td style="font-size:11px;color:var(--gray-600);" title="${escAttr(ua)}">${esc(browser)}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.login_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.expires_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${s.logout_at?esc(String(s.logout_at).slice(0,19)):'<span style="color:var(--gray-400)">n/a</span>'}</td><td>${statusLabel}</td></tr>`;}).join('');
     c.innerHTML=secHeader('Sessions','sessions','Every web login session (active, expired, logged out).')+`
@@ -5989,7 +6029,17 @@ async function clearTelegramLog(){
 
 
 (function init(){
-  applyTheme(localStorage.getItem('theme')==='dark');
+  /* The head bootstrap already applied both choices before paint. Reading them
+     again here keeps the picker and the topbar icon honest even when that
+     script was blocked, and every storage read is guarded for private mode. */
+  let savedStyle='brown', savedMode='light';
+  try{
+    const s=localStorage.getItem('mgmt-style');
+    if(THEME_STYLES.indexOf(s)>=0) savedStyle=s;
+    if(localStorage.getItem('theme')==='dark') savedMode='dark';
+  }catch(e){}
+  applyStyle(savedStyle);
+  applyTheme(savedMode==='dark');
   termEnsureCanvas();
   termInitGrip();
   termApplyView(false,false);

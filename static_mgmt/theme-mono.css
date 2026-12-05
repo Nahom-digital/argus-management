@@ -1,0 +1,92 @@
+/* ===================================================================
+   WHITE AND BLACK theme, selected by <html data-style="mono">.
+
+   Every value here is a token override, so the whole panel (shell, cards,
+   tables, modals, menus, login) follows without a single component being
+   re-styled for this theme. The few component rules at the bottom only
+   neutralise leftovers that were literal colours in dash.css.
+
+   This sheet loads after dash.css and after the feature stylesheets, so
+   equal specificity resolves in favour of these values.
+   =================================================================== */
+html[data-style="mono"] {
+  --black: #0a0a0a;      /* primary text */
+  --white: #ffffff;      /* primary surface */
+  --gray-50:  #f7f7f7;   /* subtle fills */
+  --gray-100: #ececec;   /* hover, code background */
+  --gray-200: #dcdcdc;   /* borders */
+  --gray-300: #c4c4c4;   /* stronger borders */
+  --gray-400: #8f8f8f;   /* muted text and icons */
+  --gray-500: #6b6b6b;   /* secondary text */
+  --gray-600: #4d4d4d;
+  --gray-700: #353535;
+  --gray-800: #1c1c1c;
+  --accent:   #111111;
+  --accent-soft: #ececec;
+  --on-accent: #ffffff;
+  --danger: #a33a33;
+  --success: #3f6b3f;
+  --warn: #8a5a12;
+  --info: #35566f;
+  --bg: #f4f4f4;
+  --text: #0a0a0a;
+  --ring: rgba(10, 10, 10, 0.22);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 22px rgba(0, 0, 0, 0.08);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.09);
+}
+
+html[data-style="mono"][data-theme="dark"] {
+  --black: #f5f5f5;
+  --white: #111111;
+  --gray-50:  #171717;
+  --gray-100: #1f1f1f;
+  --gray-200: #2e2e2e;
+  --gray-300: #454545;
+  --gray-400: #7a7a7a;
+  --gray-500: #9a9a9a;
+  --gray-600: #bdbdbd;
+  --gray-700: #d6d6d6;
+  --gray-800: #e8e8e8;
+  --accent:   #f5f5f5;
+  --accent-soft: #242424;
+  --on-accent: #0a0a0a;
+  --danger: #d98a80;
+  --success: #8fbf8f;
+  --warn: #d8b072;
+  --info: #8fb0c9;
+  --bg: #070707;
+  --text: #f5f5f5;
+  --ring: rgba(245, 245, 245, 0.26);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.42), 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Toasts paint their own background rather than a token, so mono states them
+   from the status tokens and keeps the text readable in both modes. */
+html[data-style="mono"] .app-toast { background: #111111; color: #ffffff; }
+html[data-style="mono"] .app-toast.ok   { background: var(--success); color: #ffffff; }
+html[data-style="mono"] .app-toast.err  { background: var(--danger);  color: #ffffff; }
+html[data-style="mono"] .app-toast.info { background: var(--info);    color: #ffffff; }
+html[data-style="mono"][data-theme="dark"] .app-toast { background: #f5f5f5; color: #0a0a0a; }
+html[data-style="mono"][data-theme="dark"] .app-toast.ok,
+html[data-style="mono"][data-theme="dark"] .app-toast.err,
+html[data-style="mono"][data-theme="dark"] .app-toast.info { color: #0a0a0a; }
+
+/* The terminal stays dark in every theme; only the accent waiting on it and
+   the status pills follow the neutral palette. */
+html[data-style="mono"] .term-tab .tt-dot.on { background: var(--success); }
+html[data-style="mono"] .term-stay input:checked { background: var(--success); }
+html[data-style="mono"] .track-sw input:checked ~ .track-rail { background: var(--success); }
+html[data-style="mono"] .ch-dir-send { color: var(--warn); }
+html[data-style="mono"] .ch-dir-recv { color: var(--success); }
+html[data-style="mono"] .term-status.ok {
+  background: color-mix(in srgb, var(--success) 24%, #0c0c0c);
+  color: color-mix(in srgb, var(--success) 55%, #ffffff);
+}
+html[data-style="mono"] .term-status.dead {
+  background: color-mix(in srgb, var(--danger) 26%, #0c0c0c);
+  color: color-mix(in srgb, var(--danger) 55%, #ffffff);
+}
+
+/* The QR code is the one surface that must stay white to scan, in every theme.
+   Mono does not touch it. */

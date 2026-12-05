@@ -898,6 +898,18 @@ def _read_static(name: str) -> str:
 
 _ICON_SPRITE = _read_static("sprite.html")
 
+# Runs before any stylesheet, so the saved look is already on <html> when the
+# first paint happens. A blocked localStorage must not stop the page loading,
+# so every read is inside one try/catch.
+_THEME_BOOT = (
+    "(function(){try{"
+    "var s=localStorage.getItem('mgmt-style');"
+    "if(s!=='brown'&&s!=='mono'&&s!=='neo') s='brown';"
+    "document.documentElement.setAttribute('data-style',s);"
+    "if(localStorage.getItem('theme')==='dark') document.documentElement.setAttribute('data-theme','dark');"
+    "}catch(e){}})();"
+)
+
 _NAV = [("server", "Server", "ic-server"), ("config", "Config", "ic-settings"),
         ("terminal", "Terminal", "ic-monitor"), ("mail", "Mail", "ic-mail"),
         ("logs", "Logs", "ic-shield-alert")]
@@ -927,8 +939,10 @@ def _config_cards(perms: dict):
     """
     if perms.get("role") == "admin":
         return ["users", "server", "service", "database", "proxy", "tunnel",
-                "firewall", "telegram"]
-    cards = ["account"]
+                "firewall", "telegram", "themes"]
+    # Themes is appearance only, so every signed-in account gets it, staff or
+    # admin, with or without any other grant.
+    cards = ["account", "themes"]
     for grant, key in (("svc_status", "service"), ("db_read", "database"),
                        ("net_proxy", "proxy"), ("tunnel_manage", "tunnel"),
                        ("firewall_manage", "firewall"),
@@ -956,6 +970,8 @@ _CONFIG_CARD_META = {
                  "Which ports this server accepts, and which addresses are blocked."),
     "telegram": ("Telegram Bot", "ic-send",
                  "Run this panel from a chat, and decide who is allowed to."),
+    "themes":   ("Themes", "ic-sparkles",
+                 "Pick the colour theme and switch between light and dark."),
 }
 
 _CONFIG_BACK = (
@@ -1561,6 +1577,45 @@ def _config_sub_telegram(perms):
     </div>
   </div>"""
 
+def _config_sub_themes():
+    """Appearance only, for every signed-in account. The markup carries the
+    three themes and the two modes; management.js owns the applying and the
+    remembering, so this page needs no request of its own."""
+    return f"""
+  <div class="config-sub" data-cfgsub="themes" hidden>
+    {_CONFIG_BACK}
+    <div class="mgmt-h2">Themes</div>
+    <div class="cfg-card cfg-card-wide">
+      <div class="device-title">Colour theme</div>
+      <div class="settings-subtitle" style="margin:6px 0 16px;">Pick the look you want. It applies straight away and is remembered in this browser, on this device only.</div>
+      <div class="theme-grid" role="group" aria-label="Colour theme">
+        <button type="button" class="theme-card" data-themepick="brown" data-preview="brown" aria-pressed="true" onclick="applyStyle('brown')">
+          <span class="theme-strip" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          <span class="theme-card-name">Brown <span class="theme-current">Current</span></span>
+          <span class="theme-card-desc">Warm cream surfaces with a deep brown accent. The original look.</span>
+        </button>
+        <button type="button" class="theme-card" data-themepick="mono" data-preview="mono" aria-pressed="false" onclick="applyStyle('mono')">
+          <span class="theme-strip" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          <span class="theme-card-name">White and black <span class="theme-current">Current</span></span>
+          <span class="theme-card-desc">Neutral white, black and gray. No warm tones anywhere.</span>
+        </button>
+        <button type="button" class="theme-card" data-themepick="neo" data-preview="neo" aria-pressed="false" onclick="applyStyle('neo')">
+          <span class="theme-strip" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          <span class="theme-card-name">Neo <span class="theme-current">Current</span></span>
+          <span class="theme-card-desc">Paper, clay and ink. Sharper edges, calmer surfaces.</span>
+        </button>
+      </div>
+    </div>
+    <div class="cfg-card cfg-card-wide" style="margin-top:18px;">
+      <div class="device-title">Light or dark</div>
+      <div class="settings-subtitle" style="margin:6px 0 14px;">Every theme works in both modes. The button in the top bar does the same thing.</div>
+      <div class="theme-mode" role="group" aria-label="Brightness">
+        <button type="button" class="theme-mode-btn" data-modepick="light" aria-pressed="true" onclick="setThemeMode('light')">Light</button>
+        <button type="button" class="theme-mode-btn" data-modepick="dark" aria-pressed="false" onclick="setThemeMode('dark')">Dark</button>
+      </div>
+    </div>
+  </div>"""
+
 _CONFIG_SUB_BUILDERS = {
     "account": _config_sub_account,
     "users": lambda perms: _config_sub_users(),
@@ -1571,6 +1626,7 @@ _CONFIG_SUB_BUILDERS = {
     "tunnel": lambda perms: _config_sub_tunnel(perms),
     "firewall": lambda perms: _config_sub_firewall(perms),
     "telegram": lambda perms: _config_sub_telegram(perms),
+    "themes": lambda perms: _config_sub_themes(),
 }
 
 def _config_pane_html(perms: dict) -> str:
@@ -2070,11 +2126,14 @@ def _dashboard_html(mobile: bool, user: str, perms: dict, me: dict = None) -> st
         "<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
         f"<title>Management</title>"
         f"<link rel=\"icon\" href=\"{MGMT_BASE}/favicon.ico\">"
+        f"<script>{_THEME_BOOT}</script>"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/dash.css\">"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_shell.css\">"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_cpu.css\">"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_mem.css\">"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_net.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/theme-mono.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/theme-neo.css\">"
         f"<script>window.MGMT_BASE={json.dumps(MGMT_BASE)};window.MGMT_PERMS={perms_json};</script></head>"
         f"<body class=\"mgmt {shell}\">{_ICON_SPRITE}"
         f"{_topbar(mobile, user, nav, me, perms.get('role', ''))}{panes}{_mobile_tabbar(nav)}"
@@ -2095,26 +2154,25 @@ def _is_mobile(request: Request) -> bool:
 _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Management</title><link rel="icon" href="__BASE__/favicon.ico">
+<script>__BOOT__</script>
 <link rel="stylesheet" href="__BASE__/static/dash.css">
 <style>
   body.login { display:flex; align-items:center; justify-content:center; min-height:100dvh; padding:24px;
-    background:radial-gradient(120% 120% at 50% 0%, var(--bg1,#ede0c8) 0%, var(--bg2,#d8c19c) 100%); }
-  .box { width:100%; max-width:384px; padding:44px 40px 38px; background:var(--card); border:1px solid var(--gray-200);
-    border-radius:18px; box-shadow:0 2px 4px rgba(58,42,22,.06), 0 30px 70px -20px rgba(58,42,22,.30); }
+    background:radial-gradient(120% 120% at 50% 0%, var(--white) 0%, var(--bg) 100%); }
+  .box { width:100%; max-width:384px; padding:44px 40px 38px; background:var(--white); border:1px solid var(--gray-200);
+    border-radius:18px; box-shadow:var(--shadow); }
   .crest { width:54px; height:54px; margin:0 auto 20px; display:flex; align-items:center; justify-content:center;
-    border-radius:15px; background:var(--accent); color:#fbf2e2; }
-  [data-theme="dark"] .crest { color:#20160c; } .crest svg { width:26px; height:26px; }
-  .brand { font-family:var(--display); font-size:27px; font-weight:700; letter-spacing:1px; text-align:center; color:var(--black); }
-  .sub { font-size:12px; color:var(--gray-400); text-align:center; letter-spacing:2.4px; text-transform:uppercase;
-    margin:7px 0 30px; font-family:var(--display); font-weight:500; }
+    border-radius:15px; background:var(--accent); color:var(--on-accent); }
+  .crest svg { width:26px; height:26px; }
+  .brand { font-family:var(--display); font-size:27px; font-weight:700; letter-spacing:1px; text-align:center; color:var(--black); margin-bottom:30px; }
   .fg { margin-bottom:16px; } .fl { display:block; font-size:10px; font-weight:700; letter-spacing:.7px;
     text-transform:uppercase; color:var(--gray-600); margin-bottom:6px; font-family:var(--display); }
   .fi { width:100%; padding:11px 13px; border:1px solid var(--gray-200); border-radius:10px; font-family:var(--mono);
     font-size:13px; color:var(--black); background:var(--white); }
   .fi:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--ring); }
-  .btn2 { width:100%; margin-top:10px; padding:12px; background:var(--accent); color:#fbf2e2; border:none;
+  .btn2 { width:100%; margin-top:10px; padding:12px; background:var(--accent); color:var(--on-accent); border:none;
     border-radius:10px; font-size:14px; font-family:var(--display); font-weight:700; cursor:pointer; }
-  [data-theme="dark"] .btn2 { color:#20160c; } .btn2:disabled { opacity:.55; cursor:not-allowed; }
+  .btn2:disabled { opacity:.55; cursor:not-allowed; }
   .err { margin-top:16px; font-size:12px; color:var(--danger); text-align:center; min-height:16px; }
   .okmsg { margin-top:16px; font-size:12.5px; line-height:1.55; color:var(--success); text-align:center; }
   /* The two views live in one card: signing in and recovering are the same
@@ -2136,10 +2194,13 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
   .linkbtn:focus-visible { outline:none; box-shadow:0 0 0 3px var(--ring); color:var(--accent); }
   .fi.code { letter-spacing:.2em; text-align:center; font-size:15px; }
   .fi.code::placeholder { letter-spacing:.12em; color:var(--gray-300); }
-</style></head><body class="login">
+</style>
+<link rel="stylesheet" href="__BASE__/static/theme-mono.css">
+<link rel="stylesheet" href="__BASE__/static/theme-neo.css">
+</head><body class="login">
 <div class="box">
   <div class="crest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/><circle cx="12" cy="16" r="1"/></svg></div>
-  <div class="brand">Management</div><div class="sub">Authorized access only</div>
+  <div class="brand">Management</div>
 
   <div class="view" id="signin-view">
     <form id="lf">
@@ -2169,7 +2230,6 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
   </div>
 </div>
 <script>
-  if(localStorage.getItem('theme')==='dark') document.documentElement.setAttribute('data-theme','dark');
   const $=function(id){ return document.getElementById(id); };
 
   /* --- view swapping ---------------------------------------------------- */
@@ -2230,7 +2290,8 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
 </script></body></html>"""
 
 def _login_html() -> str:
-    return _LOGIN_HTML.replace("__BASE__", MGMT_BASE)
+    return (_LOGIN_HTML.replace("__BASE__", MGMT_BASE)
+            .replace("__BOOT__", _THEME_BOOT))
 
 def _ensure_feature_tables():
     """Tables for features that arrived after the first release.
@@ -2359,6 +2420,8 @@ _STATIC_FILES = {
     "srvd_mem.js": "application/javascript",
     "srvd_net.css": "text/css",
     "srvd_net.js": "application/javascript",
+    "theme-mono.css": "text/css",
+    "theme-neo.css": "text/css",
 }
 
 @app.get("/static/{fname}")

@@ -49,7 +49,7 @@ def test_each_grant_puts_its_own_card_on_the_config_page():
 def test_a_grant_only_puts_its_own_card_there():
     for card, (grant, _marker) in CARDS.items():
         html = panel._config_pane_html(staff(**{grant: True}))
-        others = set(cards_in(html)) - {card, "account"}
+        others = set(cards_in(html)) - {card, "account", "themes"}
         assert not others, f"{grant} also produced {others}"
 
 
@@ -63,13 +63,14 @@ def test_the_page_behind_a_card_is_only_built_when_the_card_is():
 
 def test_an_account_with_no_grants_still_has_its_own_page():
     html = panel._config_pane_html(staff())
-    assert cards_in(html) == ["account"]
+    # Themes is appearance only, so it is on every account's Config page too.
+    assert cards_in(html) == ["account", "themes"]
 
 
 def test_the_admin_gets_every_page():
     html = panel._config_pane_html(admin())
     listed = cards_in(html)
-    for card in list(CARDS) + ["users", "server"]:
+    for card in list(CARDS) + ["users", "server", "themes"]:
         assert card in listed, f"the admin has no {card} card"
     for card, (_grant, marker) in CARDS.items():
         assert marker in html
