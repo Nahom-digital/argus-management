@@ -58,6 +58,12 @@ import ssh_vault
 import vault
 import cloudflare_tunnel
 import firewall
+import proc_api
+import mem_api
+import net_api
+import fan_api
+import proc_control
+import proc_rules
 import mail
 import mailcow
 import identity
@@ -946,6 +952,7 @@ def _config_sub_users():
       </div>
       <div class="nu-actions">
         <button class="save-btn" id="nu-submit" onclick="submitPanelUser()">Create User</button>
+        <button class="db-action-btn" id="nu-manager" type="button" onclick="applyManagerPreset()" title="Tick every operational control, including fan, kill and priority. Root terminal, database writes and Telegram stay off.">Manager preset</button>
         <button class="db-action-btn" id="nu-cancel" onclick="resetUserForm()" hidden>Cancel</button>
       </div>
       <div class="save-feedback" id="nu-feedback"></div>
@@ -2024,10 +2031,19 @@ def _dashboard_html(mobile: bool, user: str, perms: dict, me: dict = None) -> st
         f"<title>Management</title>"
         f"<link rel=\"icon\" href=\"{MGMT_BASE}/favicon.ico\">"
         f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/dash.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_shell.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_cpu.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_mem.css\">"
+        f"<link rel=\"stylesheet\" href=\"{MGMT_BASE}/static/srvd_net.css\">"
         f"<script>window.MGMT_BASE={json.dumps(MGMT_BASE)};window.MGMT_PERMS={perms_json};</script></head>"
         f"<body class=\"mgmt {shell}\">{_ICON_SPRITE}"
         f"{_topbar(mobile, user, nav, me, perms.get('role', ''))}{panes}{_mobile_tabbar(nav)}"
-        f"<script src=\"{MGMT_BASE}/static/management.js\"></script></body></html>"
+        f"<script src=\"{MGMT_BASE}/static/management.js\"></script>"
+        f"<script src=\"{MGMT_BASE}/static/srvd_shell.js\"></script>"
+        f"<script src=\"{MGMT_BASE}/static/srvd_cpu.js\"></script>"
+        f"<script src=\"{MGMT_BASE}/static/srvd_mem.js\"></script>"
+        f"<script src=\"{MGMT_BASE}/static/srvd_net.js\"></script>"
+        "</body></html>"
     )
 
 def _is_mobile(request: Request) -> bool:
@@ -2188,7 +2204,7 @@ def _ensure_feature_tables():
         cur = conn.cursor()
         for statement in (cloudflare_tunnel.SCHEMA + mail.SCHEMA
                           + identity.SCHEMA + telegram_bot.SCHEMA
-                          + merge_servers.SCHEMA):
+                          + merge_servers.SCHEMA + proc_rules.SCHEMA):
             cur.execute(statement)
         cur.close()
     finally:
@@ -2231,6 +2247,12 @@ async def lifespan(app: FastAPI):
         merge_servers.ensure_local_identity()
     except Exception as e:
         logging.error(f"merge identity failed: {e}")
+    # Reapply saved process priorities when their program comes back. The panel
+    # service starts on boot, so this covers a restart without an extra unit.
+    try:
+        proc_rules.start_keeper()
+    except Exception as e:
+        logging.error(f"priority keeper failed to start: {e}")
     # Prime the session epoch cache before serving, then keep it fresh without
     # putting a database lookup on the request path.
     try:
@@ -2254,6 +2276,7 @@ async def lifespan(app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+    proc_rules.stop_keeper()
     write_log("INFO", "SYSTEM", "Management panel stopped", actor="system")
     # Stop the outbound linked-server pool. The DB pool is left to process exit
     # so a connection still checked out by a request is not yanked away.
@@ -2272,12 +2295,29 @@ app.add_middleware(_BasePathStrip, base=MGMT_BASE)
 def _need_auth():
     return JSONResponse(status_code=401, content={"error": "Unauthorized"})
 
+# ---- feature route modules (one owner per file, registered here) ----
+proc_api.install(app)
+mem_api.install(app)
+net_api.install(app)
+fan_api.install(app)
+
 # ---- static assets / fonts / xterm (not session-gated) ----
 _FONT_DIR = os.path.join(_PROJECT_DIR, "vendor", "fonts")
 _FONT_FILES = {"notoserif.woff2": "font/woff2", "oxanium.woff2": "font/woff2"}
 _XTERM_DIR = os.path.join(_PROJECT_DIR, "vendor", "xterm")
 _XTERM_FILES = {"xterm.js": "application/javascript", "xterm.css": "text/css", "addon-fit.js": "application/javascript"}
-_STATIC_FILES = {"dash.css": "text/css", "management.js": "application/javascript"}
+_STATIC_FILES = {
+    "dash.css": "text/css",
+    "management.js": "application/javascript",
+    "srvd_shell.css": "text/css",
+    "srvd_shell.js": "application/javascript",
+    "srvd_cpu.css": "text/css",
+    "srvd_cpu.js": "application/javascript",
+    "srvd_mem.css": "text/css",
+    "srvd_mem.js": "application/javascript",
+    "srvd_net.css": "text/css",
+    "srvd_net.js": "application/javascript",
+}
 
 @app.get("/static/{fname}")
 async def serve_static(fname: str):
@@ -3856,7 +3896,8 @@ async def api_merge_stats(request: Request):
     if "cpu" in scopes:
         out.update(cpu_percent=stats.get("cpu_percent"),
                    cpu_per_core=stats.get("cpu_per_core"),
-                   processes=stats.get("processes"))
+                   processes=stats.get("processes"),
+                   power=stats.get("power"))
     if "cpu" in scopes or "disk" in scopes:
         # The load average sits in the disk card, exactly as it does locally,
         # so a disk-only account must still get it.

@@ -1,0 +1,106 @@
+/* Memory detail: the process table and the bounded memory map in the drawer.
+ * Tokens only, so the dark theme comes for free. */
+
+.mem-table { table-layout:fixed; }
+.mem-table thead th {
+  font-size:10.5px; letter-spacing:.5px; text-transform:uppercase;
+}
+.mem-table th[data-mem-sort] { cursor:pointer; user-select:none; }
+.mem-table th[data-mem-sort]:hover { color:var(--black); }
+.mem-table th[data-mem-sort]:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.mem-table th[aria-sort="ascending"]::after { content:" ^"; color:var(--accent); }
+.mem-table th[aria-sort="descending"]::after { content:" v"; color:var(--accent); }
+.mem-table th:nth-child(1), .mem-table td:nth-child(1) { width:38%; }
+.mem-table th:nth-child(2), .mem-table td:nth-child(2) { width:14%; }
+.mem-table th:nth-child(3), .mem-table td:nth-child(3) { width:16%; }
+.mem-table th:nth-child(4), .mem-table td:nth-child(4) { width:9%; }
+.mem-table th:nth-child(5), .mem-table td:nth-child(5) { width:10%; }
+.mem-table th:nth-child(6), .mem-table td:nth-child(6) { width:13%; }
+.mem-table th.mem-num, .mem-table td.mem-num { text-align:right; }
+.mem-table td { overflow:hidden; text-overflow:ellipsis; }
+.mem-table tbody tr { cursor:default; }
+.mem-table tbody tr:hover { background:color-mix(in srgb, var(--accent) 5%, var(--white)); }
+
+.mem-proc { min-width:0; }
+.mem-name { display:block; font-weight:700; color:var(--black); overflow:hidden; text-overflow:ellipsis; }
+.mem-cmd {
+  display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--gray-500); font-family:var(--mono); font-size:10.5px;
+}
+.mem-user { color:var(--gray-600); }
+.mem-mem b { font-family:var(--mono); font-size:12.5px; color:var(--black); }
+.mem-cpu, .mem-pid { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.mem-mem .mem-sub {
+  display:block; color:var(--gray-500);
+  font-family:var(--mono); font-size:10.5px;
+}
+.mem-none { color:var(--gray-400); }
+.mem-empty { padding:18px 8px; color:var(--gray-500); text-align:center; }
+.mem-count { white-space:nowrap; }
+.mem-hint { font-size:11px; }
+
+/* ---- properties drawer ---- */
+.mem-headline {
+  margin:2px 0 10px; padding:10px 12px;
+  border:1px solid var(--gray-200); border-radius:8px;
+  background:var(--gray-50);
+}
+.mem-head-label {
+  display:block; color:var(--gray-600);
+  font-size:10px; font-weight:700; letter-spacing:.6px; text-transform:uppercase;
+}
+.mem-head-value {
+  display:block; margin:2px 0 7px; color:var(--black);
+  font-family:var(--mono); font-size:20px; font-weight:700;
+  overflow-wrap:anywhere;
+}
+.mem-totals { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px 12px; }
+.mem-total { min-width:0; }
+.mem-total span {
+  display:block; color:var(--gray-500);
+  font-size:10px; letter-spacing:.4px; text-transform:uppercase;
+}
+.mem-total b {
+  display:block; color:var(--black); font-family:var(--mono);
+  font-size:12px; font-weight:600; overflow-wrap:anywhere;
+}
+.mem-maps-wrap {
+  max-height:42vh; overflow:auto;
+  border:1px solid var(--gray-100); border-radius:6px;
+}
+.mem-maps { width:100%; border-collapse:collapse; table-layout:fixed; font-size:11.5px; }
+.mem-maps th, .mem-maps td {
+  padding:4px 8px; border-bottom:1px solid var(--gray-100);
+  text-align:left; white-space:nowrap;
+}
+.mem-maps th {
+  color:var(--gray-600); font-size:10px;
+  letter-spacing:.4px; text-transform:uppercase;
+}
+.mem-maps th.mem-num, .mem-maps td.mem-num { text-align:right; }
+.mem-maps th:nth-child(1), .mem-maps td:nth-child(1) { width:58%; }
+.mem-maps th:nth-child(2), .mem-maps td:nth-child(2) { width:12%; }
+.mem-maps th:nth-child(3), .mem-maps td:nth-child(3) { width:15%; }
+.mem-maps th:nth-child(4), .mem-maps td:nth-child(4) { width:15%; }
+.mem-maps-path {
+  overflow:hidden; text-overflow:ellipsis;
+  font-family:var(--mono); color:var(--black);
+}
+/* The address table has a different job: the range is short and the mapping
+   needs the room, so it cannot reuse the path table column widths. */
+.mem-regions th:nth-child(1), .mem-regions td:nth-child(1) { width:24%; }
+.mem-regions th:nth-child(2), .mem-regions td:nth-child(2) { width:9%; }
+.mem-regions th:nth-child(3), .mem-regions td:nth-child(3) { width:51%; }
+.mem-regions th:nth-child(4), .mem-regions td:nth-child(4) { width:16%; }
+.mem-source { font-size:11px; line-height:1.45; }
+
+@media (max-width:700px) {
+  .mem-table th:nth-child(2), .mem-table td:nth-child(2),
+  .mem-table th:nth-child(6), .mem-table td:nth-child(6) { display:none; }
+  .mem-table th:nth-child(1), .mem-table td:nth-child(1) { width:47%; }
+  .mem-table th:nth-child(3), .mem-table td:nth-child(3) { width:21%; }
+  .mem-table th:nth-child(4), .mem-table td:nth-child(4) { width:13%; }
+  .mem-table th:nth-child(5), .mem-table td:nth-child(5) { width:19%; }
+  .mem-cmd, .mem-hint { display:none; }
+  .mem-totals { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+}

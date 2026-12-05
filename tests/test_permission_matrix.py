@@ -19,6 +19,10 @@ PASSWORD = "M4trix!Pass"
 # matrix is what does the real work.
 PROBES = {
     "cpumem_detail": ("GET", "/api/system/processes"),
+    # Both process actions are refused at validation with an empty body, after
+    # the grant check, so the probe never touches a real process.
+    "proc_kill":     ("POST", "/api/system/process/kill"),
+    "proc_priority": ("POST", "/api/system/process/priority"),
     # An unknown fan id reaches validation and is refused with 400. The grant
     # check is what this probe exercises, so nothing is switched on the host.
     "fan_control":   ("POST", "/api/system/fans/not-a-fan/mode"),

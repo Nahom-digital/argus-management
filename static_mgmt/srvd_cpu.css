@@ -1,0 +1,121 @@
+/* CPU process table. Builds on srvd_shell.css: the toolbar, search box,
+ * badges, pills and notes come from there, so only the table and the socket
+ * list need rules of their own. Tokens only, so the dark theme follows. */
+
+/* The base sheet styles every table cell inside the modal by id, so these
+ * selectors carry the same id to win the padding and alignment they need. */
+#srv-detail-body .cpu-table {
+  table-layout: fixed;
+}
+#srv-detail-body .cpu-table .cpu-col-user { width: 88px; }
+#srv-detail-body .cpu-table .cpu-num { width: 68px; }
+#srv-detail-body .cpu-table .cpu-col-prio { width: 134px; }
+#srv-detail-body .cpu-table .cpu-col-pid { width: 74px; }
+#srv-detail-body .cpu-table th {
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .7px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+#srv-detail-body .cpu-table th:hover { color: var(--black); }
+#srv-detail-body .cpu-table th[aria-sort="ascending"]::after {
+  content: " \2191";
+  color: var(--accent);
+}
+#srv-detail-body .cpu-table th[aria-sort="descending"]::after {
+  content: " \2193";
+  color: var(--accent);
+}
+#srv-detail-body .cpu-table th.cpu-num,
+#srv-detail-body .cpu-table td.cpu-num { text-align: right; }
+#srv-detail-body .cpu-table th.cpu-col-prio { text-align: right; }
+
+#srv-detail-body .cpu-table td {
+  padding: 5px 8px;
+  vertical-align: middle;
+}
+#srv-detail-body .cpu-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 5%, var(--white));
+}
+#srv-detail-body .cpu-table tbody tr.menu td {
+  background: color-mix(in srgb, var(--accent) 9%, var(--white));
+}
+#srv-detail-body .cpu-table tbody tr:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.cpu-cell-name { overflow: hidden; }
+.cpu-name {
+  display: block;
+  color: var(--black);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cpu-sub {
+  display: block;
+  color: var(--gray-500);
+  font-size: 10.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cpu-sub-user { display: none; }
+
+.cpu-prio {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cpu-prio-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--gray-500);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.cpu-empty {
+  color: var(--gray-500);
+  text-align: center;
+  padding: 18px 8px;
+}
+
+.cpu-hint { margin: 8px 0 0; font-size: 11px; }
+
+/* Socket list inside the details drawer. It is outside #srv-detail-body, so
+ * the modal's nowrap table rules do not apply here. */
+.cpu-conns {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cpu-conn {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.cpu-conn .srvd-badge { margin: 0 3px; }
+
+@media (max-width: 700px) {
+  #srv-detail-body .cpu-col-user { display: none; }
+  .cpu-sub-user { display: inline; }
+  #srv-detail-body .cpu-table th,
+  #srv-detail-body .cpu-table td { padding: 5px 4px; font-size: 11.5px; }
+  #srv-detail-body .cpu-table .cpu-num { width: 54px; }
+  #srv-detail-body .cpu-table .cpu-col-prio { width: 96px; }
+  #srv-detail-body .cpu-table .cpu-col-pid { width: 58px; }
+  .cpu-prio { flex-direction: column; align-items: flex-end; gap: 2px; }
+}

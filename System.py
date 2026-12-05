@@ -61,6 +61,14 @@ _stats_lock = threading.Lock()
 _stats_cache = {"t": 0.0, "value": None}
 _stats_thread = None
 
+# --- Power sampling (RAPL) ----------------------------------------------------
+# Linux does not expose a per process wattage. The CPU package energy counter
+# under /sys/class/powercap does expose total package energy, so a delta over
+# time gives real package watts, and a process estimate can be apportioned from
+# its CPU share. The counter wraps at max_energy_range_uj instead of resetting.
+_rapl_lock = threading.Lock()
+_rapl_last = {"t": None, "energy": None, "max": None, "zone": "", "watts": None}
+
 # The drill-down uses ss tcp_info counters per established socket. Those are
 # cumulative too, so the same delta trick works. The rate interval is held for
 # at least CONN_RATE_MIN_INTERVAL so two people watching the same server (the
@@ -74,6 +82,55 @@ _SS_SENT_RE = re.compile(r"bytes_sent:(\d+)")
 _SS_RECV_RE = re.compile(r"bytes_received:(\d+)")
 _SS_PID_RE = re.compile(r"pid=(\d+)")
 _SS_FD_RE = re.compile(r"fd=(\d+)")
+
+# The same ss tcp_info line already carries everything a live per socket Tap
+# needs: smoothed round trip time, retransmits, congestion window and both
+# windows. These stay in a separate parser so _parse_ss_established keeps the
+# exact output its callers and tests rely on.
+_SS_DETAIL_COUNTS = (
+    ("cwnd", re.compile(r"(?:^|\s)cwnd:(\d+)")),
+    ("ssthresh", re.compile(r"(?:^|\s)ssthresh:(\d+)")),
+    ("snd_wnd", re.compile(r"(?:^|\s)snd_wnd:(\d+)")),
+    ("rcv_wnd", re.compile(r"(?:^|\s)rcv_wnd:(\d+)")),
+    ("mss", re.compile(r"(?:^|\s)mss:(\d+)")),
+    ("pmtu", re.compile(r"(?:^|\s)pmtu:(\d+)")),
+    ("segs_out", re.compile(r"(?:^|\s)segs_out:(\d+)")),
+    ("segs_in", re.compile(r"(?:^|\s)segs_in:(\d+)")),
+    ("data_segs_out", re.compile(r"(?:^|\s)data_segs_out:(\d+)")),
+    ("data_segs_in", re.compile(r"(?:^|\s)data_segs_in:(\d+)")),
+    ("bytes_retrans", re.compile(r"(?:^|\s)bytes_retrans:(\d+)")),
+    ("bytes_acked", re.compile(r"(?:^|\s)bytes_acked:(\d+)")),
+    ("unacked", re.compile(r"(?:^|\s)unacked:(\d+)")),
+    ("busy_ms", re.compile(r"(?:^|\s)busy:(\d+)ms")),
+    ("lastsnd_ms", re.compile(r"(?:^|\s)lastsnd:(\d+)")),
+    ("lastrcv_ms", re.compile(r"(?:^|\s)lastrcv:(\d+)")),
+)
+_SS_RETRANS_RE = re.compile(r"(?:^|\s)retrans:(\d+)/(\d+)")
+_SS_RTT_RE = re.compile(r"(?:^|\s)rtt:([\d.]+)/([\d.]+)")
+_SS_MINRTT_RE = re.compile(r"(?:^|\s)minrtt:([\d.]+)")
+_SS_RTO_RE = re.compile(r"(?:^|\s)rto:([\d.]+)")
+_SS_RCV_RTT_RE = re.compile(r"(?:^|\s)rcv_rtt:([\d.]+)")
+_SS_DELIVERY_RE = re.compile(r"(?:^|\s)delivery_rate\s+([\d.]+)([KMG]?)bps")
+_SS_SEND_RATE_RE = re.compile(r"(?:^|\s)send\s+([\d.]+)([KMG]?)bps")
+
+# Every detail field a net_connections row carries. A value the kernel does not
+# report stays None, because zero and "not measured" are different answers.
+_SS_DETAIL_FIELDS = (
+    "rtt_ms", "rtt_dev_ms", "min_rtt_ms", "rto_ms", "rcv_rtt_ms",
+    "retrans", "retrans_total", "bytes_retrans", "bytes_acked",
+    "cwnd", "ssthresh", "snd_wnd", "rcv_wnd", "mss", "pmtu",
+    "segs_out", "segs_in", "data_segs_out", "data_segs_in",
+    "delivery_bps", "send_bps", "busy_ms", "lastsnd_ms", "lastrcv_ms",
+    "unacked",
+)
+
+# A socket has no creation time in the kernel, so the panel records when it
+# first saw each socket key. The entry is kept for a short while after the
+# socket disappears so that the established only view and the all sockets view
+# cannot reset one another's first sighting.
+_conn_seen = {}
+_conn_seen_lock = threading.Lock()
+CONN_SEEN_TTL = 120.0
 
 # --- Terminal state -----------------------------------------------------------
 # A web terminal needs a working directory that survives between commands so
@@ -267,6 +324,64 @@ def cpu_temp(hwmon="/sys/class/hwmon", thermal="/sys/class/thermal"):
             except OSError:
                 pass
             return {"c": val / 1000.0, "label": label or zone}
+    return None
+
+
+def power_watts(base="/sys/class/powercap"):
+    """CPU package power in watts from the RAPL energy counter, or None.
+
+    The first call only primes the counter. After that the value is a real
+    measurement over the elapsed interval (at least half a second), not a guess.
+    A missing or unreadable counter is a normal machine state, never an error.
+    """
+    root = _rapl_zone(base)
+    if not root:
+        return None
+    zone, name = root
+    energy = _read_int(os.path.join(zone, "energy_uj"))
+    if energy is None:
+        return None
+    limit = _read_int(os.path.join(zone, "max_energy_range_uj"))
+    now = time.monotonic()
+    with _rapl_lock:
+        previous = dict(_rapl_last)
+        if previous["t"] is None:
+            _rapl_last.update(t=now, energy=energy, max=limit, zone=name)
+            return None
+        if now - previous["t"] < 0.5:
+            watts = previous.get("watts")
+            if watts is None:
+                return None
+            return {"watts": round(watts, 2), "source": name}
+        delta = energy - previous["energy"]
+        if delta < 0:
+            wrap = limit or previous["max"]
+            if not wrap:
+                return None
+            delta += wrap
+        elapsed = now - previous["t"]
+        watts = (delta / 1000000.0) / elapsed
+        if watts < 0 or watts > 10000:
+            return None
+        _rapl_last.update(t=now, energy=energy, max=limit, zone=name, watts=watts)
+        return {"watts": round(watts, 2), "source": name}
+
+
+def _rapl_zone(base):
+    """The first package energy zone, not a core or uncore subzone."""
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith("intel-rapl:"):
+            continue
+        suffix = name.split(":", 1)[1]
+        if ":" in suffix:
+            continue
+        zone = os.path.join(base, name)
+        if os.path.isfile(os.path.join(zone, "energy_uj")):
+            return zone, name
     return None
 
 
@@ -490,6 +605,10 @@ def _sample_live_stats():
         load1 = load5 = load15 = 0.0
 
     boot = psutil.boot_time()
+    try:
+        power = power_watts()
+    except Exception:
+        power = None
 
     return {
         "cpu_percent": psutil.cpu_percent(interval=None),
@@ -519,6 +638,7 @@ def _sample_live_stats():
             "total_out_h": _human_bytes(net.bytes_sent),
         },
         "load": {"1": round(load1, 2), "5": round(load5, 2), "15": round(load15, 2)},
+        "power": power,
         "processes": len(psutil.pids()),
         "uptime_seconds": int(time.time() - boot),
         "ts": now,
@@ -1128,7 +1248,14 @@ def top_processes(by="cpu", limit=25):
     per-process counters, briefly sleep, then read, hence offloaded to a worker
     thread by Main.py so the event loop never stalls."""
     import psutil
-    procs = list(psutil.process_iter(["pid", "name", "username", "memory_percent", "cmdline"]))
+    # The extra attributes are cheap (same /proc reads) and let the detail view
+    # work from the list row instead of a second sweep. Older keys are kept
+    # exactly as they were: /api/merge/processes strips cpu and mem by name.
+    procs = list(psutil.process_iter([
+        "pid", "name", "username", "memory_percent", "cmdline",
+        "exe", "ppid", "create_time", "status", "num_threads", "nice",
+        "memory_info",
+    ]))
     for p in procs:
         try:
             p.cpu_percent(None)   # prime
@@ -1141,6 +1268,13 @@ def top_processes(by="cpu", limit=25):
         try:
             info = p.info
             cpu = p.cpu_percent(None) / ncpu     # normalise to whole-machine %
+            started = info.get("create_time")
+            try:
+                started_h = time.strftime("%Y-%m-%d %H:%M:%S",
+                                          time.localtime(started)) if started else ""
+            except (OSError, ValueError, OverflowError):
+                started_h = ""
+            meminfo = info.get("memory_info")
             out.append({
                 "pid": info.get("pid"),
                 "name": info.get("name") or "",
@@ -1148,6 +1282,14 @@ def top_processes(by="cpu", limit=25):
                 "cpu": round(cpu, 1),
                 "mem": round(info.get("memory_percent") or 0.0, 1),
                 "cmd": (" ".join(info.get("cmdline") or []) or info.get("name") or "")[:160],
+                "ppid": info.get("ppid"),
+                "exe": info.get("exe") or "",
+                "start": started,
+                "started_h": started_h,
+                "state": info.get("status") or "",
+                "threads": info.get("num_threads"),
+                "nice": info.get("nice"),
+                "rss": getattr(meminfo, "rss", None),
             })
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
@@ -1212,6 +1354,94 @@ def _parse_ss_established(text):
     return entries
 
 
+def _ss_rate_bps(number, unit):
+    """ss prints rates as a number with a decimal unit, for example 4.5Mbps."""
+    try:
+        value = float(number)
+    except (TypeError, ValueError):
+        return None
+    factor = {"": 1.0, "K": 1000.0, "M": 1000000.0, "G": 1000000000.0}
+    return round(value * factor.get((unit or "").upper(), 1.0), 1)
+
+
+def _parse_ss_detail(text):
+    """tcp_info detail per socket, keyed by (pid, fd) and by (local, peer).
+
+    ss prints one socket line followed by tab indented tcp_info lines. The
+    socket line is kept open until the next socket line, so a kernel that
+    splits tcp_info over two indented lines still merges into one entry. A
+    socket can appear here with no counters in _parse_ss_established and the
+    other way round, so the caller matches on both keys instead of position.
+    """
+    sockets = []
+    current = None
+    for raw in str(text or "").splitlines():
+        if not raw.strip():
+            continue
+        if raw[:1].isspace():
+            if current is None:
+                continue
+            detail = current["detail"]
+            for name, pattern in _SS_DETAIL_COUNTS:
+                found = pattern.search(raw)
+                if found:
+                    detail[name] = int(found.group(1))
+            found = _SS_RETRANS_RE.search(raw)
+            if found:
+                detail["retrans"] = int(found.group(1))
+                detail["retrans_total"] = int(found.group(2))
+            found = _SS_RTT_RE.search(raw)
+            if found:
+                detail["rtt_ms"] = float(found.group(1))
+                detail["rtt_dev_ms"] = float(found.group(2))
+            found = _SS_MINRTT_RE.search(raw)
+            if found:
+                detail["min_rtt_ms"] = float(found.group(1))
+            found = _SS_RTO_RE.search(raw)
+            if found:
+                detail["rto_ms"] = float(found.group(1))
+            found = _SS_RCV_RTT_RE.search(raw)
+            if found:
+                detail["rcv_rtt_ms"] = float(found.group(1))
+            found = _SS_DELIVERY_RE.search(raw)
+            if found:
+                detail["delivery_bps"] = _ss_rate_bps(found.group(1), found.group(2))
+            found = _SS_SEND_RATE_RE.search(raw)
+            if found:
+                detail["send_bps"] = _ss_rate_bps(found.group(1), found.group(2))
+            continue
+        if raw.startswith("State "):
+            current = None
+            continue
+        parts = raw.split(None, 4)
+        if len(parts) < 4:
+            current = None
+            continue
+        rest = parts[4] if len(parts) > 4 else ""
+        pid = _SS_PID_RE.search(rest)
+        fd = _SS_FD_RE.search(rest)
+        current = {
+            "local": parts[2],
+            "peer": parts[3],
+            "pid": int(pid.group(1)) if pid else None,
+            "fd": int(fd.group(1)) if fd else None,
+            "detail": {},
+        }
+        sockets.append(current)
+    entries = []
+    for socket in sockets:
+        if not socket["detail"]:
+            continue
+        entry = {"local": socket["local"], "peer": socket["peer"],
+                 "pid": socket["pid"], "fd": socket["fd"]}
+        entry.update(socket["detail"])
+        entries.append(entry)
+    by_fd = {(e["pid"], e["fd"]): e for e in entries
+             if e["pid"] is not None and e["fd"] is not None}
+    by_ep = {(e["local"], e["peer"]): e for e in entries}
+    return {"entries": entries, "by_fd": by_fd, "by_ep": by_ep}
+
+
 def _ss_established():
     """(established socket counters, error) from ss.
 
@@ -1230,7 +1460,21 @@ def _ss_established():
         msg = (proc.stderr or "").strip().splitlines()
         reason = msg[0][:120] if msg else "ss failed"
         return [], f"Per-socket counters are unavailable: {reason}"
-    return _parse_ss_established(proc.stdout or ""), ""
+    text = proc.stdout or ""
+    entries = _parse_ss_established(text)
+    detail = _parse_ss_detail(text)
+    for entry in entries:
+        found = None
+        if entry.get("pid") is not None and entry.get("fd") is not None:
+            found = detail["by_fd"].get((entry["pid"], entry["fd"]))
+        if found is None:
+            found = detail["by_ep"].get((entry["local"], entry["peer"]))
+        if not found:
+            continue
+        for name in _SS_DETAIL_FIELDS:
+            if name in found:
+                entry[name] = found[name]
+    return entries, ""
 
 
 def _attach_conn_rates(rows, now=None):
@@ -1303,6 +1547,48 @@ def _attach_conn_rates(rows, now=None):
         _conn_last = fresh
 
 
+def _attach_conn_seen(rows, now=None):
+    """When this panel first noticed each socket.
+
+    There is no creation time for a socket in the kernel, so the honest answer
+    is the first poll that saw the socket key. Keys are kept briefly after a
+    socket disappears, because two viewers poll different subsets (established
+    only and all sockets) and one of them must not reset the other's first
+    sighting.
+    """
+    now = time.monotonic() if now is None else now
+    wall = time.time()
+    fresh = {}
+    with _conn_seen_lock:
+        previous = dict(_conn_seen)
+        for row in rows:
+            key = row.get("key")
+            if not key:
+                continue
+            old = previous.get(key)
+            if old and now - old["last"] <= CONN_SEEN_TTL:
+                fresh[key] = {"first": old["first"],
+                              "first_wall": old["first_wall"],
+                              "last": now}
+            else:
+                fresh[key] = {"first": now, "first_wall": wall, "last": now}
+        # An entry nobody reported this pass is still valid for a short while,
+        # so a filtered view does not restart the clock for a filtered out row.
+        for key, value in previous.items():
+            if key not in fresh and now - value["last"] <= CONN_SEEN_TTL:
+                fresh[key] = value
+        _conn_seen.clear()
+        _conn_seen.update(fresh)
+    for row in rows:
+        item = fresh.get(row.get("key")) if row.get("key") else None
+        if not item:
+            row["first_seen"] = None
+            row["age_s"] = None
+            continue
+        row["first_seen"] = item["first_wall"]
+        row["age_s"] = max(0.0, round(now - item["first"], 1))
+
+
 def net_connections(limit=300, established_only=False):
     """Live network sockets with owner details and per-socket TCP rates.
 
@@ -1331,13 +1617,17 @@ def net_connections(limit=300, established_only=False):
         pid = c.pid
         fd = getattr(c, "fd", None)
         pname = ""
+        owner = ""
         if pid:
             if pid not in name_cache:
+                # One Process() call per pid serves both the name and the owner
+                # column; a denied or vanished process degrades to blanks.
                 try:
-                    name_cache[pid] = psutil.Process(pid).name()
+                    proc = psutil.Process(pid)
+                    name_cache[pid] = (proc.name(), proc.username())
                 except Exception:
-                    name_cache[pid] = ""
-            pname = name_cache[pid]
+                    name_cache[pid] = ("", "")
+            pname, owner = name_cache[pid]
         laddr = f"{c.laddr.ip}:{c.laddr.port}" if c.laddr else ""
         raddr = f"{c.raddr.ip}:{c.raddr.port}" if c.raddr else ""
         proto = "TCP" if c.type == socket.SOCK_STREAM else "UDP"
@@ -1349,6 +1639,7 @@ def net_connections(limit=300, established_only=False):
             "status": status,
             "pid": pid or "",
             "process": pname,
+            "user": owner,
             # Stable per-socket identity for the live table. The fd keeps two
             # sockets from the same process on the same endpoint distinct.
             "key": f"{proto}|{laddr}|{raddr}|{pid or ''}|"
@@ -1357,7 +1648,11 @@ def net_connections(limit=300, established_only=False):
             "bytes_out": None,
             "rate_in": None,
             "rate_out": None,
+            "first_seen": None,
+            "age_s": None,
         }
+        for name in _SS_DETAIL_FIELDS:
+            row[name] = None
         if status == "ESTABLISHED" and c.type == socket.SOCK_STREAM:
             traffic_row = None
             if pid is not None and fd is not None:
@@ -1367,6 +1662,8 @@ def net_connections(limit=300, established_only=False):
             if traffic_row is not None:
                 row["bytes_in"] = traffic_row["recv"]
                 row["bytes_out"] = traffic_row["sent"]
+                for name in _SS_DETAIL_FIELDS:
+                    row[name] = traffic_row.get(name)
                 if pid is not None and fd is not None:
                     row["_rate_key"] = f"{pid}:{fd}:{laddr}->{raddr}"
                 else:
@@ -1376,6 +1673,7 @@ def net_connections(limit=300, established_only=False):
     out.sort(key=lambda r: (r["status"] != "LISTEN", r["lport"], r["raddr"]))
     shown = out[:limit]
     _attach_conn_rates(shown)
+    _attach_conn_seen(shown)
     for row in shown:
         row.pop("_rate_key", None)
     result = {"connections": shown}

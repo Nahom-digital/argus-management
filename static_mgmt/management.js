@@ -636,7 +636,7 @@ async function loadRemoteStatic(){
     if(!r.ok){ showRemoteDown(d.error||'That server is unreachable.', d.server_status); return; }
     const active=document.activeElement;
     if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ remoteStaticLoaded=true; return; }
-    grid.innerHTML=renderDeviceInfo(d,{fanControl:false});
+    grid.innerHTML=renderDeviceInfo(d);
     remoteStaticLoaded=true;
     showRemoteUp();
   }catch(e){}
@@ -858,7 +858,7 @@ function renderDeviceInfo(d,opts){
   return hero+`<div class="dev-groups">${hardware}${network}${system}</div>`;
 }
 /* ================= FAN CONTROL ================= */
-let _fanState=null, _fanPrev=null, _fanSig='', _fanTimer=null;
+let _fanState=null, _fanPrev=null, _fanSig='', _fanTimer=null, _fanServer=null;
 let _fanDragging=false, _fanPreparing=false, _fanLastFocus=null;
 let _fanPending={}, _fanDebounce={}, _fanRestarting={}, _fanSlideRelease=null, _fanAlertKey='', _fanSpokenKey='';
 
@@ -982,12 +982,35 @@ function _fanAnnounce(d){
   const issues=fans.filter(f=>f.fault||f.stalled);
   el.textContent=issues.length?issues.map(f=>(f.label||'fan')+': '+_fanStallText(f)).join('. '):'All fans are answering.';
 }
+function _fanServerName(){
+  if(!_fanServer) return '';
+  const s=remoteServer(_fanServer);
+  return s?(s.name||s.host||'Linked server'):'Linked server';
+}
+function fanBase(){
+  return _fanServer
+    ? '/api/merge/server/'+encodeURIComponent(_fanServer)+'/fans'
+    : '/api/system/fans';
+}
+function fanBits(d){
+  const fans=(d&&d.fans)||[];
+  const bits=[];
+  const label=_fanServerName(); if(label) bits.push(label);
+  bits.push(fans.length+(fans.length===1?' fan':' fans'));
+  if(d&&d.temp_c!=null) bits.push('CPU '+Math.round(Number(d.temp_c))+'°C');
+  if(d&&d.driver&&d.driver.name) bits.push(d.driver.name);
+  return bits;
+}
+function fanUnavailable(message){
+  _fanState=null;
+  const list=$('fan-list');
+  if(list) list.innerHTML='<div class="empty-state">'+esc(message||'Could not read the fans.')+'</div>';
+  const sub=$('fan-sub'); if(sub) sub.textContent='Fan control unavailable';
+}
 function _fanRender(d){
   const list=$('fan-list'); if(!list) return;
   const fans=d.fans||[];
-  const bits=[fans.length+(fans.length===1?' fan':' fans')];
-  if(d.temp_c!=null) bits.push('CPU '+Math.round(Number(d.temp_c))+'°C');
-  if(d.driver&&d.driver.name) bits.push(d.driver.name);
+  const bits=fanBits(d);
   const sub=$('fan-sub'); if(sub) sub.textContent=bits.join(' · ');
   const banner=$('fan-banner');
   if(banner){ const html=_fanBannerHTML(d); banner.innerHTML=html; banner.hidden=!html; }
@@ -1002,9 +1025,7 @@ function _fanPatch(d){
   const isDriver=(d.driver&&d.driver.control_enabled)!==false;
   if(d.can_control!==prev.can_control||wasDriver!==isDriver){ _fanRender(d); return; }
   const fans=d.fans||[];
-  const bits=[fans.length+(fans.length===1?' fan':' fans')];
-  if(d.temp_c!=null) bits.push('CPU '+Math.round(Number(d.temp_c))+'°C');
-  if(d.driver&&d.driver.name) bits.push(d.driver.name);
+  const bits=fanBits(d);
   const sub=$('fan-sub'); if(sub) sub.textContent=bits.join(' · ');
   fans.forEach((f,i)=>{
     const card=_fanCardEl(f.id);
@@ -1044,8 +1065,10 @@ async function _fanFetch(){
   if(!overlay||!overlay.classList.contains('open')||document.hidden) return;
   if(_fanDragging||_fanPreparing||Object.keys(_fanPending).length) return;
   try{
-    const r=await api('/api/system/fans'); if(!r||!r.ok) return;
-    const d=await r.json(); if(!d||!Array.isArray(d.fans)) return;
+    const r=await api(fanBase()); if(!r) return;
+    const d=await r.json();
+    if(!r.ok){ fanUnavailable((d&&(d.error||d.detail))||'Could not read the fans.'); return; }
+    if(!d||!Array.isArray(d.fans)) return;
     const sig=d.fans.map(f=>f.id+':'+(f.controllable?'1':'0')).join('|');
     _fanState=d;
     if(!_fanPrev||sig!==_fanSig){ _fanSig=sig; _fanRender(d); }
@@ -1072,7 +1095,7 @@ function _fanKeydown(e){
   else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
 }
 function fanOpen(){
-  if(typeof _srvActive!=='undefined'&&_srvActive!=='local'){ appToast('Fan control is local to this panel.','info'); return; }
+  _fanServer=(typeof _srvActive!=='undefined'&&_srvActive!=='local')?_srvActive:null;
   let overlay=$('fan-overlay');
   if(!overlay){
     overlay=document.createElement('div');
@@ -1114,6 +1137,7 @@ function fanOpen(){
 function fanClose(){
   if(_fanTimer){ clearInterval(_fanTimer); _fanTimer=null; }
   _fanDragging=false;
+  _fanServer=null;
   const overlay=$('fan-overlay');
   if(overlay){ overlay.classList.remove('open'); overlay.setAttribute('aria-hidden','true'); }
   document.body.classList.remove('fan-open');
@@ -1126,7 +1150,7 @@ async function fanSetMode(id,mode,duty){
   _fanPending[id]='mode';
   try{
     const body={mode}; if(mode==='manual') body.duty=Number(duty)||50;
-    const r=await api('/api/system/fans/'+encodeURIComponent(id)+'/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const r=await api(fanBase()+'/'+encodeURIComponent(id)+'/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=r?await r.json():null;
     if(!r||!r.ok||(d&&d.ok===false)){
       const msg=(d&&(d.error||d.message))||'Could not change the fan speed.';
@@ -1173,7 +1197,7 @@ async function fanRestart(id){
   const btn=card&&card.querySelector('.fan-restart');
   if(btn){ btn.disabled=true; btn.innerHTML='<svg class="ic"><use href="#ic-refresh-cw"/></svg>Restarting…'; }
   try{
-    const r=await api('/api/system/fans/'+encodeURIComponent(id)+'/restart',{method:'POST'});
+    const r=await api(fanBase()+'/'+encodeURIComponent(id)+'/restart',{method:'POST'});
     const d=r?await r.json():null;
     if(!r||!r.ok||(d&&d.ok===false)){
       const msg=(d&&(d.error||d.message))||'Could not restart the fan.';
@@ -1193,7 +1217,7 @@ async function fanPrepare(btn){
   _fanPreparing=true;
   if(btn){ btn.disabled=true; btn.textContent='Enabling…'; }
   try{
-    const r=await api('/api/system/fans/prepare',{method:'POST'});
+    const r=await api(fanBase()+'/prepare',{method:'POST'});
     const d=r?await r.json():null;
     const msg=(d&&(d.message||d.error))||'Could not enable fan control.';
     if(d&&d.ok) appToast(msg,'ok'); else appToast(msg,'err');
@@ -1369,6 +1393,7 @@ const _SRV_DENIED={
   disk:'Browsing files needs disk access.',
 };
 
+let _srvDetailReturnFocus=null;
 function openServerDetail(kind){
   _srvDetailServer=null;
   _openServerDetail(kind);
@@ -1379,6 +1404,8 @@ function openRemoteDetail(kind){
   _openServerDetail(kind);
 }
 function _openServerDetail(kind){
+  const overlay=$('srv-detail-overlay');
+  if(overlay&&!overlay.classList.contains('open')) _srvDetailReturnFocus=document.activeElement;
   stopNetDetailPoll();
   fbCloseMenu();
   closeFbProps();
@@ -1410,8 +1437,9 @@ function _openServerDetail(kind){
     </div>`;
     return;
   }
+  if(window.SrvDetail) SrvDetail.mount(kind);
   loadServerDetail();
-  if(kind==='net') startNetDetailPoll();
+  if(kind==='net' && !(window.SrvDetail&&SrvDetail.handles('net'))) startNetDetailPoll();
 }
 
 /* Marks the meters that cannot be opened, so the pointer and hover state stop
@@ -1428,6 +1456,7 @@ function applyMetricPermissions(){
 }
 function closeServerDetail(){
   stopNetDetailPoll();
+  if(window.SrvDetail) SrvDetail.unmount();
   fbCloseMenu();
   closeFbProps();
   $('srv-detail-overlay').classList.remove('open');
@@ -1436,8 +1465,19 @@ function closeServerDetail(){
   _uploadServer=null;
   const uploadBtn=$('srv-upload-btn');
   if(uploadBtn) uploadBtn.hidden=true;
+  /* The card or row that opened the window keeps the keyboard. */
+  const back=_srvDetailReturnFocus;
+  _srvDetailReturnFocus=null;
+  if(back&&back!==document.body&&back.isConnected&&back.getClientRects().length&&back.focus){
+    try{ back.focus(); }catch(e){}
+  }
 }
-function refreshServerDetail(){ loadServerDetail(); }
+/* Refresh repaints only the body of a registered view, so the live graph and
+   its samples stay on screen instead of flashing back to nothing. */
+function refreshServerDetail(){
+  if(window.SrvDetail&&SrvDetail.handles(_srvDetailKind)){ SrvDetail.refresh(); return; }
+  loadServerDetail();
+}
 function startNetDetailPoll(){
   stopNetDetailPoll();
   _netDetailTimer=setInterval(()=>{
@@ -1455,6 +1495,7 @@ function setNetEstablishedOnly(on){
   renderNetDetail();
 }
 async function loadServerDetail(){
+  if(window.SrvDetail&&SrvDetail.dispatch(_srvDetailKind)) return;
   if(_srvDetailKind==='cpu'||_srvDetailKind==='mem') return renderProcDetail(_srvDetailKind);
   if(_srvDetailKind==='net') return renderNetDetail();
   if(_srvDetailKind==='disk') return browseDir(_fbPath);
@@ -1810,7 +1851,7 @@ function fileFormat(e){
 /* ---- file browser: right-click actions -----------------------------------
    One target at a time. The clipboard lives in the page, the server receives
    only the two paths and checks both again. */
-let _fbClip=null, _fbMenu=null, _fbMenuTarget=null, _fbMenuRow=null;
+let _fbClip=null, _fbMenu=null, _fbMenuTarget=null, _fbMenuRow=null, _fbMenuReturn=null;
 function fbServerKey(){ return _srvDetailServer||'local'; }
 function fbCanManage(){
   const allowed=!!(window.MGMT_PERMS&&MGMT_PERMS.disk_manage);
@@ -1850,7 +1891,7 @@ function fbSetClip(mode,target){
 function fbEnsureMenu(){
   if(_fbMenu&&document.body.contains(_fbMenu)) return _fbMenu;
   _fbMenu=document.createElement('div');
-  _fbMenu.id='fb-menu'; _fbMenu.className='fb-menu';
+  _fbMenu.id='fb-menu'; _fbMenu.className='fb-menu srvd-menu';
   _fbMenu.setAttribute('role','menu'); _fbMenu.hidden=true;
   _fbMenu.addEventListener('click',e=>{
     const btn=e.target.closest('[data-action]');
@@ -1861,6 +1902,25 @@ function fbEnsureMenu(){
     fbCloseMenu();
     fbRunAction(action,target);
   });
+  _fbMenu.addEventListener('keydown',e=>{
+    const items=Array.from(_fbMenu.querySelectorAll('.fb-menu-item:not([disabled])'));
+    if(!items.length) return;
+    const at=items.indexOf(document.activeElement);
+    const idx=at<0?0:at;
+    if(e.key==='ArrowDown'){ e.preventDefault(); items[(idx+1)%items.length].focus(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); items[idx===0?items.length-1:idx-1].focus(); }
+    else if(e.key==='Home'){ e.preventDefault(); items[0].focus(); }
+    else if(e.key==='End'){ e.preventDefault(); items[items.length-1].focus(); }
+    else if(e.key==='Tab'){
+      /* Tab leaves the menu instead of walking through a list that is about
+         to be hidden. Focus goes back to whatever opened it first. */
+      const back=_fbMenuReturn;
+      fbCloseMenu();
+      if(back&&back!==document.body&&back.isConnected&&back.getClientRects().length&&back.focus){
+        try{ back.focus(); }catch(err){}
+      }
+    }
+  });
   document.body.appendChild(_fbMenu);
   return _fbMenu;
 }
@@ -1870,6 +1930,7 @@ function fbMenuBtn(action,label,icon,disabled,danger){
     `<span>${esc(label)}</span></button>`;
 }
 function fbOpenMenu(x,y,target,row){
+  if(window.SrvDetail) SrvDetail.closeMenu(false);
   const menu=fbEnsureMenu();
   const isDir=!!(target&&target.is_dir);
   const clipHere=_fbClip&&_fbClip.server===fbServerKey();
@@ -1895,7 +1956,9 @@ function fbOpenMenu(x,y,target,row){
   }
   menu.innerHTML=html;
   _fbMenuTarget=target; _fbMenuRow=row||null;
+  _fbMenuReturn=document.activeElement;
   menu.hidden=false;
+  menu.scrollTop=0;
   menu.style.left='0px'; menu.style.top='0px';
   const rect=menu.getBoundingClientRect();
   menu.style.left=Math.max(8,Math.min(x,window.innerWidth-rect.width-8))+'px';
@@ -1904,10 +1967,15 @@ function fbOpenMenu(x,y,target,row){
   const first=menu.querySelector('.fb-menu-item:not([disabled])');
   if(first) first.focus();
 }
-function fbCloseMenu(){
+function fbCloseMenu(restore){
+  const back=_fbMenuReturn;
+  _fbMenuReturn=null;
   if(_fbMenu) _fbMenu.hidden=true;
   if(_fbMenuRow) _fbMenuRow.classList.remove('fb-row-menu');
   _fbMenuRow=null; _fbMenuTarget=null;
+  if(restore&&back&&back!==document.body&&back.isConnected&&back.getClientRects().length&&back.focus){
+    try{ back.focus(); }catch(e){}
+  }
 }
 function fbOnContextMenu(ev){
   if(_srvDetailKind!=='disk') return;
@@ -1932,9 +2000,25 @@ document.addEventListener('contextmenu',fbOnContextMenu);
 document.addEventListener('click',e=>{
   if(_fbMenu&&!_fbMenu.hidden&&!e.target.closest('#fb-menu')) fbCloseMenu();
 });
-document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){ fbCloseMenu(); closeFbProps(); }
-});
+/* One Escape handler for every detail layer, outermost last: a menu closes
+   before the drawer, the drawer before the window. The app dialog swallows
+   its own Escape in the capture phase, so it never reaches this one. */
+function detailEscape(e){
+  if(e.key!=='Escape'||e.defaultPrevented) return;
+  /* A higher layer owns Escape while it is up: the upload queue, the fan
+     dialog, or one of the app dialogs. */
+  if(document.body.classList.contains('app-dialog-open')) return;
+  const upload=$('upload-overlay');
+  if(upload&&upload.classList.contains('open')) return;
+  if(_fbMenu&&!_fbMenu.hidden){ e.preventDefault(); fbCloseMenu(true); return; }
+  if(window.SrvDetail&&SrvDetail.menuOpen()){ e.preventDefault(); SrvDetail.closeMenu(); return; }
+  const fbProps=$('fb-props-overlay');
+  if(fbProps&&fbProps.classList.contains('open')){ e.preventDefault(); closeFbProps(true); return; }
+  if(window.SrvDetail&&SrvDetail.propsOpen()){ e.preventDefault(); SrvDetail.closeProps(); return; }
+  const overlay=$('srv-detail-overlay');
+  if(overlay&&overlay.classList.contains('open')){ e.preventDefault(); closeServerDetail(); }
+}
+document.addEventListener('keydown',detailEscape);
 document.addEventListener('scroll',()=>{
   if(_fbMenu&&!_fbMenu.hidden) fbCloseMenu();
 },true);
@@ -2053,36 +2137,67 @@ async function fbDelete(target){
     if(_srvDetailServer===srv) browseDir(_fbPath);
   }catch(e){ appToast('Network error','err'); }
 }
+let _fbPropsTarget=null, _fbPropsReturn=null;
 function fbEnsureProps(){
   let overlay=$('fb-props-overlay');
   if(overlay) return overlay;
   overlay=document.createElement('div');
   overlay.id='fb-props-overlay'; overlay.className='app-modal-overlay';
   overlay.setAttribute('aria-hidden','true');
-  overlay.innerHTML=`<div class="app-modal fb-props-modal" role="dialog" aria-modal="true" aria-labelledby="fb-props-title">
+  overlay.innerHTML=`<div class="app-modal fb-props-modal srvd-props-modal" role="dialog" aria-modal="true" aria-labelledby="fb-props-title">
     <div class="app-modal-title" id="fb-props-title">Properties</div>
+    <div class="srvd-props-sub" id="fb-props-sub" hidden></div>
     <div class="fb-props-body" id="fb-props-body"></div>
-    <div class="app-modal-btns"><button class="app-modal-btn primary" id="fb-props-close">Close</button></div>
+    <div class="app-modal-btns"><button class="app-modal-btn primary" id="fb-props-close" type="button">Close</button></div>
   </div>`;
-  overlay.addEventListener('click',e=>{ if(e.target===overlay) closeFbProps(); });
-  overlay.querySelector('#fb-props-close').addEventListener('click',closeFbProps);
+  overlay.addEventListener('click',e=>{ if(e.target===overlay) closeFbProps(true); });
+  overlay.querySelector('#fb-props-close').addEventListener('click',()=>closeFbProps(true));
+  overlay.addEventListener('keydown',e=>{
+    if(e.key!=='Tab') return;
+    const items=Array.from(overlay.querySelectorAll('button:not([disabled])'))
+      .filter(node=>node.getClientRects().length);
+    if(!items.length) return;
+    const first=items[0], last=items[items.length-1];
+    if(e.shiftKey&&document.activeElement===first){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
+  });
   document.body.appendChild(overlay);
   return overlay;
 }
-function closeFbProps(){
+function closeFbProps(restore){
   const overlay=$('fb-props-overlay');
   if(overlay){ overlay.classList.remove('open'); overlay.setAttribute('aria-hidden','true'); }
+  const back=_fbPropsReturn;
+  _fbPropsReturn=null;
+  if(restore&&back&&back!==document.body&&back.isConnected&&back.getClientRects().length&&back.focus){
+    try{ back.focus(); }catch(e){}
+  }
 }
-function fbPropsRow(label,value){
-  return `<div class="fb-props-row"><span>${esc(label)}</span><b>${esc(value==null||value===''?'-':String(value))}</b></div>`;
+function fbPropsRow(label,value,opts){
+  opts=opts||{};
+  const text=value==null||value===''?'-':String(value);
+  const node=`<b${opts.mono?' class="srvd-mono"':''}>${esc(text)}</b>`;
+  if(opts.copy&&text!=='-'){
+    return `<div class="fb-props-row"><span>${esc(label)}</span><div class="srvd-props-val">${node}`+
+      `<button class="srvd-copy" type="button" data-copy="${escAttr(text)}" data-copy-label="${escAttr(label)}" `+
+      `title="Copy ${escAttr(label)}" aria-label="Copy ${escAttr(label)}"><svg class="ic"><use href="#ic-copy"/></svg></button></div></div>`;
+  }
+  return `<div class="fb-props-row"><span>${esc(label)}</span>${node}</div>`;
 }
+function fbShowPropsRetry(){ if(_fbPropsTarget) fbShowProps(_fbPropsTarget); }
 async function fbShowProps(target){
   if(!target) return;
   const overlay=fbEnsureProps();
   const body=$('fb-props-body');
-  body.innerHTML='<div class="empty-state">Reading properties…</div>';
+  const sub=$('fb-props-sub');
+  const wasOpen=overlay.classList.contains('open');
+  if(!wasOpen) _fbPropsReturn=document.activeElement;
+  _fbPropsTarget=target;
+  if(sub){ sub.textContent=target.path||''; sub.hidden=!target.path; }
+  body.innerHTML='<div class="empty-state srvd-state">Reading properties...</div>';
   overlay.classList.add('open');
   overlay.setAttribute('aria-hidden','false');
+  setTimeout(()=>{ const btn=$('fb-props-close'); if(btn) btn.focus(); },0);
   const srv=_srvDetailServer;
   const url=srv
     ? '/api/merge/server/'+encodeURIComponent(srv)+'/properties?path='+encodeURIComponent(target.path)
@@ -2091,19 +2206,26 @@ async function fbShowProps(target){
     const r=await api(url);
     if(!r) return;
     const d=await r.json();
-    if(!r.ok){ body.innerHTML=`<div class="empty-state">${esc(d.detail||d.error||'Could not read that item.')}</div>`; return; }
-    if(_srvDetailServer!==srv){ closeFbProps(); return; }
+    if(_srvDetailServer!==srv||_fbPropsTarget!==target){ closeFbProps(); return; }
+    if(!r.ok){
+      body.innerHTML=`<div class="srvd-state err"><div class="empty-state">${esc(d.detail||d.error||'Could not read that item.')}</div>`+
+        '<button class="srvd-btn" type="button" onclick="fbShowPropsRetry()">Try again</button></div>';
+      return;
+    }
     const cut=d.path?d.path.lastIndexOf('/'):-1;
     const loc=cut>0?d.path.slice(0,cut):'/';
     const createdLabel=d.created_source==='changed'?'Created / changed':'Created';
     if(d.is_dir){
       const items=`${d.files||0} file${d.files===1?'':'s'}, ${d.dirs||0} folder${d.dirs===1?'':'s'}`;
       body.innerHTML=`<div class="fb-props-table">
+        <div class="srvd-section-title">Item</div>
         ${fbPropsRow('Name',d.name)}
+        ${fbPropsRow('Path',d.path,{mono:true,copy:true})}
         ${fbPropsRow('Location',loc)}
         ${fbPropsRow('Type',d.type)}
         ${fbPropsRow('Contains',items)}
         ${fbPropsRow('Size',(d.size_h||'-')+' total')}
+        <div class="srvd-section-title">Times</div>
         ${fbPropsRow(createdLabel,d.created_h)}
         ${fbPropsRow('Modified',d.modified_h)}
       </div>`+
@@ -2112,21 +2234,27 @@ async function fbShowProps(target){
         (d.partial?'<div class="fb-props-note">Some folders could not be read.</div>':'');
     }else{
       body.innerHTML=`<div class="fb-props-table">
+        <div class="srvd-section-title">Item</div>
         ${fbPropsRow('Name',d.name)}
+        ${fbPropsRow('Path',d.path,{mono:true,copy:true})}
         ${fbPropsRow('Location',loc)}
         ${fbPropsRow('Type',d.type)}
         ${fbPropsRow('Size',d.size_h)}
+        ${d.is_link?fbPropsRow('Points to',d.link_target,{mono:true,copy:true}):''}
+        <div class="srvd-section-title">Times</div>
         ${fbPropsRow(createdLabel,d.created_h)}
         ${fbPropsRow('Modified',d.modified_h)}
-        ${d.is_link?fbPropsRow('Points to',d.link_target):''}
       </div>`+
         (d.protected?'<div class="fb-props-note">This item is protected from download and delete.</div>':'');
     }
-  }catch(e){ body.innerHTML=`<div class="empty-state">Failed: ${esc(String(e))}</div>`; }
+  }catch(e){
+    body.innerHTML=`<div class="srvd-state err"><div class="empty-state">Failed: ${esc(String(e))}</div>`+
+      '<button class="srvd-btn" type="button" onclick="fbShowPropsRetry()">Try again</button></div>';
+  }
 }
 async function browseDir(path){
   const srv=_srvDetailServer;
-  _fbPath=path; const b=$('srv-detail-body'); b.innerHTML='<div class="empty-state">Loading folder…</div>';
+  _fbPath=path; const b=(window.SrvDetail&&SrvDetail.content())?SrvDetail.content():$('srv-detail-body'); b.innerHTML='<div class="empty-state">Loading folder…</div>';
   const fileUrl=srv
     ? '/api/merge/server/'+encodeURIComponent(srv)+'/files?path='+encodeURIComponent(path)
     : '/api/system/files?path='+encodeURIComponent(path);
@@ -2945,6 +3073,30 @@ function grantSegSync(input){
   const group=input.closest('.grant-seg-group'); if(!group) return;
   group.querySelectorAll('.grant-seg').forEach(l=>l.classList.remove('on'));
   const label=input.closest('.grant-seg'); if(label) label.classList.add('on');
+}
+
+/* One click for a full operations manager. Root terminal, database writes and
+   Telegram stay off, so this is a manager, not a second admin. */
+const MANAGER_GRANTS=new Set([
+  'disk_download','disk_upload','disk_delete','disk_manage',
+  'db_read','db_log',
+  'net_detail','net_proxy','firewall_manage','tunnel_manage',
+  'cpumem_detail','proc_kill','proc_priority','fan_control',
+  'svc_status','svc_restart','svc_stop','logs_access'
+]);
+function applyManagerPreset(){
+  const root=$('nu-grants'); if(!root) return;
+  if(!root.querySelector('input[data-grantkey]')){ appToast('Permissions are still loading.','info'); return; }
+  root.querySelectorAll('input[type="checkbox"][data-grantkey]').forEach(cb=>{
+    cb.checked=MANAGER_GRANTS.has(cb.dataset.grantkey);
+  });
+  const disk=root.querySelector('input[name="nu-disk_scope"][value="full"]');
+  if(disk){ disk.checked=true; grantSegSync(disk); }
+  const term=root.querySelector('input[name="nu-terminal"][value="limited"]');
+  if(term){ term.checked=true; grantSegSync(term); }
+  const sub=$('nu-card-sub');
+  if(sub) sub.textContent='Manager preset: every operational control, including fan, kill and priority. Review before saving.';
+  appToast('Manager preset applied','ok');
 }
 
 function readGrantForm(idPrefix){

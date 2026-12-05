@@ -1,0 +1,50 @@
+/* Network detail window. The shell sheet owns the toolbar, badges, menu and
+ * drawer. This sheet only adds the connection table and the Tap panel, and it
+ * is tokens only so the dark theme comes for free. The row state classes
+ * (net-row-new, net-row-closed, net-row-fade) and the rate classes live in
+ * dash.css and are reused deliberately. */
+
+.srvd-net-table {
+  table-layout:auto;
+}
+.srvd-net-table th {
+  font-family:var(--display); font-size:10px; font-weight:700;
+  letter-spacing:.7px; text-transform:uppercase;
+}
+.srvd-net-table td { vertical-align:middle; }
+.srvd-net-table tbody tr { cursor:context-menu; }
+
+/* The process name is the anchor of a row, so it is the strongest text in it.
+   Rates stay quiet until somebody looks at them on purpose. */
+.srvd-net-name { color:var(--black); font-weight:700; }
+.srvd-net-proc .srvd-badge { margin-left:4px; }
+.srvd-net-addr { color:var(--gray-700); }
+.srvd-net-owner { color:var(--gray-600); }
+.srvd-net-age { color:var(--gray-600); text-align:right; }
+.srvd-net-rate-col { text-align:right; }
+.srvd-net-proto {
+  color:var(--gray-600); font-family:var(--mono); font-size:10.5px;
+  letter-spacing:.4px;
+}
+
+/* The row under the pointer while its menu is open. dash.css styles the
+   div based .srvd-row.menu; a table row needs its own rule. */
+.srvd-net-row-menu td { background:color-mix(in srgb, var(--accent) 7%, var(--white)); }
+
+.srvd-net-empty td {
+  color:var(--gray-500); font-size:12px; padding:14px 8px; text-align:center;
+}
+
+.srvd-net-tap-slot:not([hidden]) { margin-bottom:10px; }
+
+/* A narrow screen keeps local, remote, state, process and age. Protocol,
+   owner and the two rate columns are the first things to go, because the
+   process name matters more than the numbers beside it. */
+@media (max-width:760px) {
+  .srvd-net-table .srvd-net-proto,
+  .srvd-net-table .srvd-net-owner { display:none; }
+}
+@media (max-width:560px) {
+  .srvd-net-table .srvd-net-rate-col { display:none; }
+  .srvd-net-table td, .srvd-net-table th { padding:6px 6px; }
+}

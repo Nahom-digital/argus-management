@@ -1,0 +1,237 @@
+/* Shared shell for the Server detail windows: graph header, toolbars,
+ * badges, tables, rows and the Tap panel. Feature sheets build on these
+ * classes so CPU, Memory and Network share one visual language. Tokens only,
+ * so the dark theme comes for free. */
+
+/* ---- graph header ---- */
+.srvd-graph {
+  margin:0 0 12px;
+  padding:0 0 8px;
+  border-bottom:1px solid var(--gray-100);
+}
+.srvd-graph-head {
+  display:flex; align-items:center; flex-wrap:wrap; gap:2px 10px;
+  min-height:20px;
+}
+.srvd-graph-title {
+  color:var(--gray-600); font-family:var(--display); font-size:10px;
+  font-weight:700; letter-spacing:.8px; text-transform:uppercase;
+}
+.srvd-graph-key { display:inline-flex; align-items:center; gap:4px; }
+.srvd-graph-key .srvd-badge { padding:0 5px; font-size:9px; }
+.srvd-graph-now {
+  margin-left:auto; color:var(--black); font-family:var(--mono); font-size:11.5px;
+  font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums;
+}
+.srvd-graph-canvas { width:100%; height:70px; display:block; }
+.srvd-graph-note { min-height:13px; color:var(--warn); font-size:10.5px; line-height:1.35; }
+.srvd-graph-note:empty { min-height:0; }
+
+/* ---- content, toolbar, controls ---- */
+.srvd-content { min-height:120px; }
+
+.srvd-toolbar {
+  display:flex; align-items:center; justify-content:space-between;
+  gap:8px 10px; flex-wrap:wrap; margin-bottom:10px;
+}
+.srvd-toolbar-left, .srvd-toolbar-right {
+  display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;
+}
+.srvd-search {
+  width:min(240px,100%); min-height:28px; padding:5px 8px;
+  border:1px solid var(--gray-200); border-radius:6px;
+  background:var(--white); color:var(--black);
+  font-family:var(--mono); font-size:11.5px;
+}
+.srvd-search::placeholder { color:var(--gray-400); }
+.srvd-search:focus { border-color:var(--accent); outline:2px solid var(--ring); outline-offset:1px; }
+.srvd-btn {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  min-height:26px; padding:4px 10px;
+  border:1px solid var(--gray-200); border-radius:5px;
+  background:var(--white); color:var(--black);
+  font-family:var(--font); font-size:11.5px; font-weight:600; cursor:pointer;
+  transition:background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.srvd-btn .ic { width:13px; height:13px; color:var(--gray-500); }
+.srvd-btn:hover:not([disabled]) { border-color:var(--gray-300); }
+.srvd-btn:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
+.srvd-btn[aria-pressed="true"] {
+  background:var(--accent); border-color:var(--accent); color:var(--white);
+}
+.srvd-btn.primary { background:var(--accent); border-color:var(--accent); color:var(--white); }
+.srvd-btn.danger {
+  color:var(--danger); border-color:color-mix(in srgb, var(--danger) 30%, var(--gray-200));
+}
+.srvd-btn[disabled] { color:var(--gray-400); cursor:not-allowed; }
+.srvd-btn[disabled] .ic { color:var(--gray-300); }
+
+.srvd-muted { color:var(--gray-500); font-size:11.5px; line-height:1.5; }
+.srvd-mono { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.srvd-nowrap { white-space:nowrap; }
+
+/* ---- notices ---- */
+.srvd-note {
+  margin:6px 0 8px; padding:7px 9px; border:1px solid var(--gray-200);
+  border-radius:6px; background:var(--gray-50); color:var(--gray-600);
+  font-size:11px; line-height:1.45;
+}
+.srvd-note.warn {
+  border-color:color-mix(in srgb, var(--warn) 30%, var(--gray-200));
+  background:color-mix(in srgb, var(--warn) 8%, var(--white)); color:var(--warn);
+}
+.srvd-note.err {
+  border-color:color-mix(in srgb, var(--danger) 30%, var(--gray-200));
+  background:color-mix(in srgb, var(--danger) 8%, var(--white)); color:var(--danger);
+}
+
+/* ---- loading, empty and error states ---- */
+.srvd-state {
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:10px; padding:34px 16px; text-align:center; color:var(--gray-500);
+}
+.srvd-state .empty-state { padding:0; max-width:52ch; line-height:1.5; }
+.srvd-state.err .empty-state { color:var(--danger); }
+.srvd-state .ic { width:22px; height:22px; color:var(--gray-400); }
+.srvd-state .srvd-btn { margin-top:2px; }
+
+/* ---- badges and pills ---- */
+.srvd-badge {
+  display:inline-flex; align-items:center; gap:4px;
+  padding:1px 6px; border-radius:999px;
+  background:var(--gray-100); color:var(--gray-600);
+  font-size:10px; font-weight:700; letter-spacing:.02em; white-space:nowrap;
+}
+.srvd-badge.ok { background:color-mix(in srgb, var(--success) 12%, var(--white)); color:var(--success); }
+.srvd-badge.warn { background:color-mix(in srgb, var(--warn) 14%, var(--white)); color:var(--warn); }
+.srvd-badge.bad { background:color-mix(in srgb, var(--danger) 12%, var(--white)); color:var(--danger); }
+.srvd-badge.info { background:color-mix(in srgb, var(--info) 12%, var(--white)); color:var(--info); }
+
+.srvd-pill {
+  display:inline-flex; align-items:center; gap:4px;
+  padding:2px 7px; border-radius:4px;
+  background:var(--gray-100); color:var(--gray-700);
+  font-family:var(--mono); font-size:10.5px; white-space:nowrap;
+}
+.srvd-pill.high { background:color-mix(in srgb, var(--danger) 12%, var(--white)); color:var(--danger); }
+.srvd-pill.mid { background:color-mix(in srgb, var(--success) 12%, var(--white)); color:var(--success); }
+.srvd-pill.low { background:color-mix(in srgb, var(--warn) 14%, var(--white)); color:var(--warn); }
+
+/* ---- section headings and row lists ---- */
+.srvd-section-title {
+  display:flex; align-items:center; gap:8px;
+  margin:12px 0 6px; color:var(--gray-600);
+  font-family:var(--display); font-size:10px; font-weight:700;
+  letter-spacing:.8px; text-transform:uppercase;
+}
+.srvd-section-title::after {
+  content:''; flex:1 1 auto; height:1px; background:var(--gray-100);
+}
+
+.srvd-row {
+  display:flex; align-items:center; gap:8px; min-height:32px;
+  padding:6px; border-bottom:1px solid var(--gray-100);
+  transition:background-color .12s ease;
+}
+.srvd-row:hover { background:color-mix(in srgb, var(--accent) 4%, var(--white)); }
+.srvd-row.menu { background:color-mix(in srgb, var(--accent) 7%, var(--white)); }
+.srvd-row[aria-selected="true"] { background:color-mix(in srgb, var(--accent) 8%, var(--white)); }
+.srvd-row:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.srvd-row-actions { margin-left:auto; display:flex; align-items:center; gap:6px; }
+
+/* ---- tables ---- */
+/* A wrapper that only constrains width. It must not become its own scroll
+   container: overflow-x:auto also computes overflow-y to auto, which would
+   steal the sticky table header away from #srv-detail-body. */
+.srvd-table-wrap { width:100%; max-width:100%; }
+.srvd-table { width:100%; border-collapse:separate; border-spacing:0; }
+.srvd-table th, .srvd-table td { vertical-align:middle; }
+.srvd-table tbody tr:hover > td { background:var(--gray-50); }
+.srvd-table tbody tr[aria-selected="true"] > td {
+  background:color-mix(in srgb, var(--accent) 7%, var(--white));
+}
+
+/* ---- Tap panel and meter ---- */
+.srvd-tap {
+  margin:10px 0; padding:10px 12px;
+  border:1px solid color-mix(in srgb, var(--accent) 24%, var(--gray-200));
+  border-radius:8px;
+  background:color-mix(in srgb, var(--accent) 4%, var(--white));
+}
+.srvd-tap-head {
+  display:flex; align-items:center; justify-content:space-between;
+  gap:10px; margin-bottom:8px; flex-wrap:wrap;
+}
+.srvd-tap-title { color:var(--black); font-size:12.5px; font-weight:700; }
+.srvd-tap-grid {
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));
+  gap:8px 14px;
+}
+.srvd-tap-cell { min-width:0; }
+.srvd-tap-cell span { display:block; color:var(--gray-500); font-size:10px; text-transform:uppercase; letter-spacing:.5px; }
+.srvd-tap-cell b { display:block; color:var(--black); font-family:var(--mono); font-size:12px; font-weight:600; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.srvd-tap .srvd-graph-canvas { height:56px; }
+
+.srvd-meter { height:6px; border-radius:3px; background:var(--gray-100); overflow:hidden; }
+.srvd-meter > span {
+  display:block; height:100%; background:var(--accent);
+  transition:width .3s ease;
+}
+
+/* ---- context menu ---- */
+.srvd-menu {
+  max-height:min(70vh, 520px); overflow-y:auto; overscroll-behavior:contain;
+  scrollbar-width:thin;
+}
+.srvd-menu .fb-menu-item { min-height:30px; }
+
+/* ---- properties drawer ---- */
+.srvd-props-modal {
+  width:min(620px,94vw); max-height:min(86vh,820px);
+  display:flex; flex-direction:column; padding:22px 24px 18px;
+}
+.srvd-props-modal .app-modal-title { flex:0 0 auto; margin-bottom:6px; }
+.srvd-props-sub {
+  flex:0 0 auto; margin:0 0 10px; color:var(--gray-500);
+  font-family:var(--mono); font-size:11px; line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.srvd-props-modal > .fb-props-body {
+  flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin;
+}
+.srvd-props-modal .app-modal-btns { flex:0 0 auto; margin-top:14px; }
+.srvd-props-val { display:flex; align-items:flex-start; gap:8px; min-width:0; }
+.srvd-props-val b { flex:1 1 auto; min-width:0; }
+.fb-props-table > .srvd-section-title { margin-top:10px; }
+.fb-props-table > .srvd-section-title:first-child { margin-top:0; }
+
+.srvd-copy {
+  flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center;
+  width:24px; height:24px; padding:0; margin:-2px 0 0;
+  border:1px solid transparent; border-radius:4px;
+  background:transparent; color:var(--gray-400); cursor:pointer; opacity:.6;
+  transition:opacity .12s ease, color .12s ease, border-color .12s ease;
+}
+.srvd-copy .ic { width:12px; height:12px; }
+.srvd-copy:hover { opacity:1; color:var(--accent); border-color:var(--gray-200); }
+.srvd-copy:focus-visible { opacity:1; outline:2px solid var(--ring); outline-offset:1px; }
+
+/* ---- narrow widths ---- */
+@media (max-width:700px) {
+  .srvd-graph-now { font-size:10.5px; white-space:normal; text-align:right; }
+  .srvd-toolbar-left, .srvd-toolbar-right { flex:1 1 100%; }
+  .srvd-search { flex:1 1 100%; width:100%; }
+  .srvd-props-modal { width:96vw; max-height:88vh; padding:18px 16px 14px; }
+}
+@media (max-width:560px) {
+  #srv-detail-overlay { padding:10px; }
+  #srv-detail-body { padding:10px 12px; }
+  .srvd-graph-canvas { height:60px; }
+  .srvd-btn { padding:5px 9px; }
+  .srvd-state { padding:26px 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .srvd-btn, .srvd-copy, .srvd-row, .srvd-meter > span { transition:none; }
+}
