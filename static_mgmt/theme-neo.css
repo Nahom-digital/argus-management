@@ -417,29 +417,6 @@
   box-shadow: none;
 }
 
-[data-style="neo"] body.login .crest {
-  width: 44px;
-  height: 44px;
-  margin-bottom: 18px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-[data-style="neo"] body.login .crest svg {
-  width: 22px;
-  height: 22px;
-}
-
-[data-style="neo"] body.login .brand {
-  margin-bottom: 24px;
-  color: var(--black);
-  font-family: var(--display);
-  font-size: 25px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-}
-
 [data-style="neo"] body.login .fg {
   margin-bottom: 15px;
 }

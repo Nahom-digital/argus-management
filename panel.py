@@ -1654,12 +1654,6 @@ def _config_pane_html(perms: dict) -> str:
     {subs}
   </div></div>"""
 
-def _crest():
-    return ('<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-            'stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/>'
-            '<rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/>'
-            '<line x1="6" x2="6.01" y1="18" y2="18"/></svg>')
-
 # The four panes are identical across shells (same IDs); only the chrome differs.
 _PANES_TEMPLATE = """
 <div class="mgmt-main">
@@ -2105,7 +2099,10 @@ def _topbar(mobile: bool, user: str, nav, me: dict, role: str):
     )
     return (
         '<div class="mgmt-top">'
-        f'<div class="mgmt-brand"><span class="mgmt-crest">{_crest()}</span>Management</div>'
+        '<div class="mgmt-brand" role="img" aria-label="Argus Management">'
+        f'<img class="brand-logo brand-logo-light" src="{MGMT_BASE}/assets/argus_management_orange_slash_only.svg" alt="">'
+        f'<img class="brand-logo brand-logo-dark" src="{MGMT_BASE}/assets/argus_management_orange_slash_only_dark.svg" alt="">'
+        '</div>'
         f'<div class="mgmt-tabs">{tabs}</div>'
         f'<div class="mgmt-right">{right}</div>'
         '</div>'
@@ -2169,10 +2166,8 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
     background:radial-gradient(120% 120% at 50% 0%, var(--white) 0%, var(--bg) 100%); }
   .box { width:100%; max-width:384px; padding:44px 40px 38px; background:var(--white); border:1px solid var(--gray-200);
     border-radius:18px; box-shadow:var(--shadow); }
-  .crest { width:54px; height:54px; margin:0 auto 20px; display:flex; align-items:center; justify-content:center;
-    border-radius:15px; background:var(--accent); color:var(--on-accent); }
-  .crest svg { width:26px; height:26px; }
-  .brand { font-family:var(--display); font-size:27px; font-weight:700; letter-spacing:1px; text-align:center; color:var(--black); margin-bottom:30px; }
+  .login-brand { display:flex; justify-content:center; margin:0 auto 26px; }
+  .login-brand .brand-logo { width:min(210px, 72%); height:auto; }
   .fg { margin-bottom:16px; } .fl { display:block; font-size:10px; font-weight:700; letter-spacing:.7px;
     text-transform:uppercase; color:var(--gray-600); margin-bottom:6px; font-family:var(--display); }
   .fi { width:100%; padding:11px 13px; border:1px solid var(--gray-200); border-radius:10px; font-family:var(--mono);
@@ -2228,8 +2223,10 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
   </svg>
 </button>
 <div class="box">
-  <div class="crest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/><circle cx="12" cy="16" r="1"/></svg></div>
-  <div class="brand">Management</div>
+  <div class="login-brand" role="img" aria-label="Argus Management">
+    <img class="brand-logo brand-logo-light" src="__BASE__/assets/argus_management_orange_slash_only.svg" alt="">
+    <img class="brand-logo brand-logo-dark" src="__BASE__/assets/argus_management_orange_slash_only_dark.svg" alt="">
+  </div>
 
   <div class="view" id="signin-view">
     <form id="lf">
@@ -2513,6 +2510,24 @@ async def serve_xterm(fname: str):
     if not ctype or not os.path.isfile(path):
         return JSONResponse(status_code=404, content={"error": "not found"})
     return FileResponse(path, media_type=ctype)
+
+# Product artwork lives in its own folder and allowlist. The /static/ route is
+# for code and styles, and a missing name there is a 404 rather than a path
+# probe.
+_ASSET_DIR = os.path.join(_STATIC_DIR, "assets")
+_ASSET_FILES = {
+    "argus_management_orange_slash_only.svg": "image/svg+xml",
+    "argus_management_orange_slash_only_dark.svg": "image/svg+xml",
+}
+
+@app.get("/assets/{fname}")
+async def serve_asset(fname: str):
+    ctype = _ASSET_FILES.get(fname)
+    path = os.path.join(_ASSET_DIR, fname)
+    if not ctype or not os.path.isfile(path):
+        return JSONResponse(status_code=404, content={"error": "not found"})
+    return FileResponse(path, media_type=ctype,
+                        headers={"Cache-Control": "no-cache"})
 
 # ---- auth ----
 @app.get("/login", response_class=HTMLResponse)

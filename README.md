@@ -1,5 +1,9 @@
 # Argus Management Panel
 
+<p align="center">
+  <img src="Argus%20Management%20Orange%20Swoosh%20Logo.png" alt="Argus Management" width="480">
+</p>
+
 A self-contained FastAPI **server management panel**, live telemetry (CPU load
 and temperature, fan speed, battery, RAM, disk, network, private and public IP),
 an in-browser terminal, process/connection views, systemd service control, and a

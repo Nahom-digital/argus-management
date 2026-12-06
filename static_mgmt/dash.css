@@ -1674,6 +1674,14 @@ body.mgmt { display: flex; flex-direction: column; min-height: 100dvh; backgroun
 .mgmt-crest { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: var(--on-accent);
   display: flex; align-items: center; justify-content: center; }
 .mgmt-crest .ic { width: 19px; height: 19px; }
+/* Two files, not a filter: the source artwork is a raster, so a filter would
+   shift the orange along with the navy. The dark file repaints only the
+   wordmark, and mono drops the orange so that theme stays black and white. */
+.brand-logo { display: block; width: auto; height: 42px; }
+.brand-logo-dark { display: none; }
+[data-theme="dark"] .brand-logo-light { display: none; }
+[data-theme="dark"] .brand-logo-dark { display: block; }
+[data-style="mono"] .brand-logo { filter: grayscale(1); }
 .mgmt-tabs { display: flex; gap: 4px; margin-left: 10px; }
 .mgmt-tabs .tab-btn { display: inline-flex; align-items: center; gap: 7px; }
 .mgmt-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
@@ -1690,6 +1698,7 @@ body.mgmt-mobile {
   --term-kb: 0px;
 }
 body.mgmt-mobile .mgmt-top { height: 52px; }
+body.mgmt-mobile .mgmt-brand .brand-logo { height: 36px; }
 body.mgmt-mobile .pane-scroll { padding: 14px; }
 body.mgmt-mobile .mobile-tabbar { display: grid; }
 body.mgmt-mobile { padding-bottom: 0; }
