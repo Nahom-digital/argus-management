@@ -8,7 +8,7 @@
 #   * DB.py       -> the elink Postgres pool + credentials (.env) and the shared
 #                    `admin` table, so login uses the SAME username/password as Main.py
 #   * .session_secret -> the SAME HMAC key, so the session cookie format is identical
-#   * vendor/fonts + vendor/xterm + the Main.py CSS design system (static_mgmt/) so
+#   * vendor/fonts + static_mgmt/xterm + the Main.py CSS design system so
 #                    the Server / Terminal / Logs UI looks & behaves exactly like Main.py
 #
 # It adds: a structured `management_log` table, systemd service control, and a Logs
@@ -485,7 +485,7 @@ class _BasePathStrip:
 # Paths that would drown the access log without telling anyone anything: the
 # stylesheet, the fonts, the terminal bundle. A request for a font is not an
 # event worth a row, and one page load makes a dozen of them.
-_ACCESS_LOG_SKIP = ("/static/", "/assets/", "/favicon")
+_ACCESS_LOG_SKIP = ("/static/", "/assets/", "/favicon", "/ws/")
 
 def _record_access(ip, method, path, query, status, duration_ms, ua, referer, user):
     """One row in the access log.
@@ -2123,7 +2123,7 @@ def _dashboard_html(mobile: bool, user: str, perms: dict, me: dict = None) -> st
     perms_json = json.dumps(client_perms)
     return (
         "<!DOCTYPE html><html lang=\"en\"><head>"
-        "<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+        "<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, interactive-widget=overlays-content\">"
         f"<title>Management</title>"
         f"<link rel=\"icon\" href=\"{MGMT_BASE}/favicon.ico\">"
         f"<script>{_THEME_BOOT}</script>"
@@ -2152,7 +2152,7 @@ def _is_mobile(request: Request) -> bool:
 # Login page, warm palette via the shared stylesheet, same /api/login flow.
 # __BASE__ is substituted with MGMT_BASE by _login_html().
 _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=overlays-content">
 <title>Management</title><link rel="icon" href="__BASE__/favicon.ico">
 <script>__BOOT__</script>
 <link rel="stylesheet" href="__BASE__/static/dash.css">
@@ -2194,10 +2194,31 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
   .linkbtn:focus-visible { outline:none; box-shadow:0 0 0 3px var(--ring); color:var(--accent); }
   .fi.code { letter-spacing:.2em; text-align:center; font-size:15px; }
   .fi.code::placeholder { letter-spacing:.12em; color:var(--gray-300); }
+  /* Dark and light are chosen before signing in, because the login card is the
+     first thing anyone sees. The icon is SVG in the page: the sprite that the
+     panel uses is not mounted here. */
+  .login-theme { position:fixed; z-index:20; display:flex; align-items:center; justify-content:center;
+    top:calc(12px + env(safe-area-inset-top, 0px)); right:calc(12px + env(safe-area-inset-right, 0px));
+    width:42px; height:42px; padding:0; border:1px solid var(--gray-200); border-radius:10px;
+    background:var(--white); color:var(--gray-700); cursor:pointer;
+    transition:background .15s, color .15s, border-color .15s; }
+  .login-theme:hover { background:var(--gray-100); color:var(--accent); border-color:var(--gray-300); }
+  .login-theme:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--ring); }
+  .login-theme svg { width:20px; height:20px; }
+  .login-theme .lt-sun { display:none; }
+  [data-theme="dark"] .login-theme .lt-sun { display:block; }
+  [data-theme="dark"] .login-theme .lt-moon { display:none; }
+  @media (prefers-reduced-motion:reduce) { .login-theme { transition:none; } }
 </style>
 <link rel="stylesheet" href="__BASE__/static/theme-mono.css">
 <link rel="stylesheet" href="__BASE__/static/theme-neo.css">
 </head><body class="login">
+<button class="login-theme" type="button" id="login-theme" aria-label="Switch to dark mode" aria-pressed="false" title="Switch to dark mode">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <g class="lt-moon"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></g>
+    <g class="lt-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></g>
+  </svg>
+</button>
 <div class="box">
   <div class="crest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/><circle cx="12" cy="16" r="1"/></svg></div>
   <div class="brand">Management</div>
@@ -2231,6 +2252,26 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
 </div>
 <script>
   const $=function(id){ return document.getElementById(id); };
+
+  /* --- theme ------------------------------------------------------------- */
+  /* The head bootstrap has already applied the saved theme. This button only
+     flips the same data-theme attribute and the same localStorage key the
+     panel reads, so the two pages cannot disagree about the mode. */
+  function loginIsDark(){ return document.documentElement.getAttribute('data-theme')==='dark'; }
+  function syncLoginTheme(){
+    const b=$('login-theme'); if(!b) return;
+    const dark=loginIsDark();
+    b.setAttribute('aria-pressed', dark?'true':'false');
+    b.setAttribute('aria-label', dark?'Switch to light mode':'Switch to dark mode');
+    b.title=dark?'Switch to light mode':'Switch to dark mode';
+  }
+  $('login-theme').addEventListener('click', function(){
+    const dark=!loginIsDark();
+    document.documentElement.setAttribute('data-theme', dark?'dark':'light');
+    try{ localStorage.setItem('theme', dark?'dark':'light'); }catch(e){}
+    syncLoginTheme();
+  });
+  syncLoginTheme();
 
   /* --- view swapping ---------------------------------------------------- */
   function showView(which){
@@ -2404,14 +2445,15 @@ mem_api.install(app)
 net_api.install(app)
 fan_api.install(app)
 
-# ---- static assets / fonts / xterm (not session-gated) ----
+# ---- static assets / fonts / terminal (not session-gated) ----
 _FONT_DIR = os.path.join(_PROJECT_DIR, "vendor", "fonts")
 _FONT_FILES = {"notoserif.woff2": "font/woff2", "oxanium.woff2": "font/woff2"}
-_XTERM_DIR = os.path.join(_PROJECT_DIR, "vendor", "xterm")
-_XTERM_FILES = {"xterm.js": "application/javascript", "xterm.css": "text/css", "addon-fit.js": "application/javascript"}
 _STATIC_FILES = {
     "dash.css": "text/css",
     "management.js": "application/javascript",
+    "xterm.js": "application/javascript",
+    "xterm.css": "text/css",
+    "addon-fit.js": "application/javascript",
     "srvd_shell.css": "text/css",
     "srvd_shell.js": "application/javascript",
     "srvd_cpu.css": "text/css",
@@ -2447,10 +2489,15 @@ async def serve_font(fname: str):
         return JSONResponse(status_code=404, content={"error": "not found"})
     return FileResponse(path, media_type=ctype)
 
+# Old pages may still ask for the terminal at /assets/xterm. The files now live
+# with the other UI assets, so answer the legacy path from there as well.
+_XTERM_FILES = {"xterm.js": "application/javascript", "xterm.css": "text/css",
+                "addon-fit.js": "application/javascript"}
+
 @app.get("/assets/xterm/{fname}")
 async def serve_xterm(fname: str):
     ctype = _XTERM_FILES.get(fname)
-    path = os.path.join(_XTERM_DIR, fname)
+    path = os.path.join(_STATIC_DIR, fname)
     if not ctype or not os.path.isfile(path):
         return JSONResponse(status_code=404, content={"error": "not found"})
     return FileResponse(path, media_type=ctype)
@@ -3982,16 +4029,13 @@ async def api_merge_static(request: Request):
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
-@app.get("/api/merge/stats")
-async def api_merge_stats(request: Request):
-    data, err = await _merge_incoming(request)
-    if err:
-        return err
-    scopes = set(data.get("scopes") or [])
-    try:
-        stats = await DB.run(System.live_stats)
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+def _merge_stats_payload(stats, scopes):
+    """The metric fields one linked token is allowed to see.
+
+    Shared by the HTTP route and the linked stats websocket so the two cannot
+    drift: a field added to one is added to both.
+    """
+    scopes = set(scopes or ())
     out = {"scopes": sorted(scopes), "ts": stats.get("ts"),
            "uptime_seconds": stats.get("uptime_seconds")}
     if "cpu" in scopes:
@@ -4010,6 +4054,19 @@ async def api_merge_stats(request: Request):
     if "disk" in scopes:
         out["disk"] = stats.get("disk")
     return out
+
+
+@app.get("/api/merge/stats")
+async def api_merge_stats(request: Request):
+    data, err = await _merge_incoming(request)
+    if err:
+        return err
+    scopes = set(data.get("scopes") or [])
+    try:
+        stats = await DB.run(System.live_stats)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return _merge_stats_payload(stats, scopes)
 
 
 @app.get("/api/merge/processes")
@@ -6978,6 +7035,260 @@ async def _term_pump_out(websocket: WebSocket, q: asyncio.Queue):
             break
     try:
         await websocket.close()
+    except Exception:
+        pass
+
+
+class _StatsBroadcaster:
+    """One telemetry sampler shared by every stats websocket.
+
+    System.live_stats() is blocking, so the sample runs in a worker thread. A
+    small bounded queue per subscriber means a slow browser drops old samples
+    instead of holding up the sampler or the other clients. The loop starts with
+    the first subscriber and is cancelled when the last one leaves.
+    """
+
+    def __init__(self):
+        self._subscribers = set()
+        self._task = None
+        self._latest = None
+
+    def subscribe(self):
+        queue = asyncio.Queue(maxsize=2)
+        self._subscribers.add(queue)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
+        elif self._latest is not None:
+            queue.put_nowait(self._latest)
+        return queue
+
+    async def unsubscribe(self, queue):
+        self._subscribers.discard(queue)
+        if self._subscribers:
+            return
+        task = self._task
+        self._task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+
+    def _publish(self, stats):
+        self._latest = stats
+        for queue in list(self._subscribers):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(stats)
+            except asyncio.QueueFull:
+                pass
+
+    async def _run(self):
+        try:
+            while self._subscribers:
+                try:
+                    stats = await asyncio.to_thread(System.live_stats)
+                except Exception:
+                    stats = None
+                if stats is not None:
+                    self._publish(stats)
+                await asyncio.sleep(1.0)
+        finally:
+            if self._task is asyncio.current_task():
+                self._task = None
+
+
+_STATS_WS = _StatsBroadcaster()
+
+
+async def _stats_ws_push(websocket, scopes=None, issuer=None, revoke_gen=0):
+    """Send static once, then one stats envelope per broadcaster sample.
+
+    scopes is None for a local browser and a set for a linked panel. It only
+    changes the metric filter, never the two envelope types. issuer and
+    revoke_gen are set for a linked panel: a deny or key rotation bumps the
+    generation while this socket is open, and the next sample ends it instead
+    of streaming a revoked link forever.
+    """
+    queue = _STATS_WS.subscribe()
+    try:
+        static = await asyncio.to_thread(System.static_info)
+        await websocket.send_text(json.dumps({"type": "static", "data": static}))
+        while True:
+            stats = await queue.get()
+            if issuer and _MERGE_REVOKE_GEN.get(issuer, 0) != revoke_gen:
+                return
+            data = stats if scopes is None else _merge_stats_payload(stats, scopes)
+            await websocket.send_text(json.dumps({"type": "stats", "data": data}))
+    finally:
+        await _STATS_WS.unsubscribe(queue)
+
+
+@app.websocket("/ws/system/stats")
+async def system_stats_ws(websocket: WebSocket):
+    """Push local telemetry to a signed-in browser.
+
+    Authentication is the same session cookie /ws/terminal uses; any valid
+    session may read metrics, no terminal grant is needed. The Cloudflare
+    ingress gate runs before the cookie is read. This path writes neither the
+    access log nor the management log, because a socket would otherwise add
+    rows per frame or per tick.
+    """
+    if _CF_GATE_ON:
+        peer = websocket.client.host if websocket.client else ""
+        if not _ingress_allowed(peer):
+            await websocket.close(code=1008)
+            return
+    if _get_token_data(websocket.cookies.get("session", "")) is None:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    try:
+        await _stats_ws_push(websocket)
+    except WebSocketDisconnect:
+        pass
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+
+
+@app.websocket("/ws/merge-stats")
+async def merge_stats_proxy_ws(websocket: WebSocket):
+    """Relay a linked server's telemetry to this browser.
+
+    The browser authenticates with its session cookie; this panel then checks
+    the server approval and the account's metric scopes before dialing. The
+    bearer token stays in a header and no access or management log row is
+    written for the connect, the frames or the close.
+    """
+    if _CF_GATE_ON:
+        peer = websocket.client.host if websocket.client else ""
+        if not _ingress_allowed(peer):
+            await websocket.close(code=1008)
+            return
+    token_data = _get_token_data(websocket.cookies.get("session", ""))
+    if token_data is None:
+        await websocket.close(code=1008)
+        return
+    username = token_data.get("username", "")
+    perms = await DB.run(_resolve_permissions, username)
+    server_id = (websocket.query_params.get("server") or "").strip()
+    server = await DB.run(merge_servers.get_server, server_id, False) if server_id else None
+    if not server or not server.get("approved"):
+        await websocket.close(code=1008)
+        return
+    has_access, scopes = merge_servers.access_for_user(
+        username, perms.get("role", ""), server)
+    if not has_access:
+        await websocket.close(code=1008)
+        return
+    token = merge_servers.make_server_token(
+        server, subject=username, role=perms.get("role", ""), scopes=scopes,
+        purpose="api", ttl=120)
+    url = merge_servers.server_ws_url(server, "/ws/merge/stats")
+    await websocket.accept()
+    remote = None
+    tasks = []
+    try:
+        import inspect
+        import websockets
+        # Same keyword across websockets 12.x and 14.x as merge_terminal_ws.
+        try:
+            params = inspect.signature(websockets.connect).parameters
+        except (TypeError, ValueError):
+            params = {}
+        header_kw = ("additional_headers" if "additional_headers" in params
+                     else "extra_headers")
+        remote = await websockets.connect(
+            url, max_size=_MERGE_WS_MAX, open_timeout=12, close_timeout=3,
+            **{header_kw: {"Authorization": "Bearer " + token}})
+
+        async def browser_to_remote():
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    return
+                text = msg.get("text")
+                if text is not None:
+                    await remote.send(text)
+                blob = msg.get("bytes")
+                if blob is not None:
+                    await remote.send(blob)
+
+        async def remote_to_browser():
+            async for message in remote:
+                if isinstance(message, bytes):
+                    continue
+                await websocket.send_text(message)
+
+        tasks = [asyncio.create_task(browser_to_remote()),
+                 asyncio.create_task(remote_to_browser())]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    except Exception:
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except BaseException:
+                pass
+        if remote is not None:
+            try:
+                await remote.close()
+            except Exception:
+                pass
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+@app.websocket("/ws/merge/stats")
+async def merge_remote_stats_ws(websocket: WebSocket):
+    """Push this panel's metrics to a linked panel.
+
+    Authentication is the server JWT in the Authorization header or token
+    query, verified exactly like /ws/merge/terminal. Any valid link token is
+    accepted, including an access-only link with no scopes, which gets only the
+    always-visible fields. The per-connection filter is the same helper the
+    HTTP route uses. Nothing here writes the access or management log.
+    """
+    token = merge_servers._ws_token(websocket)
+    ident = await _merge_local_identity()
+    # Capture the issuer's generation before the verify await. A deny that
+    # lands while verification is in flight must not be missed by the socket
+    # that was about to be accepted.
+    hinted_issuer = str(
+        merge_servers._unverified_claims(token).get("iss") or "")
+    revoke_gen = _MERGE_REVOKE_GEN.get(hinted_issuer, 0)
+    data, err = await DB.run(merge_servers.verify_incoming, token, "api",
+                             False, True, ident)
+    if err or not data:
+        await websocket.close(code=1008)
+        return
+    scopes = set(data.get("scopes") or [])
+    issuer = str(data.get("iss") or "")
+    if _MERGE_REVOKE_GEN.get(issuer, 0) != revoke_gen:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    try:
+        await _stats_ws_push(websocket, scopes, issuer, revoke_gen)
+    except WebSocketDisconnect:
+        pass
+    except asyncio.CancelledError:
+        raise
     except Exception:
         pass
 

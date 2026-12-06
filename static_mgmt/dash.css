@@ -759,6 +759,21 @@
     font-size:11px; line-height:1.3; text-align:center; white-space:nowrap; }
   .fb-format.dir { background:transparent; color:var(--gray-500); font-family:var(--font); font-style:italic; }
   .fb-hint { font-size:11px; color:var(--gray-500); margin:-4px 0 8px; }
+  .fb-search { display:flex; align-items:center; gap:7px; margin-bottom:8px; padding:5px 9px;
+    border:1px solid var(--gray-200); border-radius:6px; background:var(--white); }
+  .fb-search:focus-within { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+  .fb-search .ic { flex:0 0 auto; width:14px; height:14px; color:var(--gray-500); }
+  .fb-search input { flex:1; min-width:0; padding:0; border:0; background:transparent;
+    color:var(--black); font-family:var(--font); font-size:12.5px; }
+  .fb-search input:focus { outline:none; }
+  .fb-search input::placeholder { color:var(--gray-500); }
+  .fb-search-count { flex:0 0 auto; color:var(--gray-600); font-family:var(--mono); font-size:11px; }
+  .fb-search-clear { flex:0 0 auto; padding:2px 7px; border:1px solid var(--gray-200);
+    border-radius:4px; background:var(--white); color:var(--gray-600);
+    font-family:var(--font); font-size:11px; cursor:pointer; }
+  .fb-search-clear:hover { color:var(--black); border-color:var(--gray-300); }
+  .fb-search-clear[hidden] { display:none; }
+  .fb-search-empty { margin-top:8px; }
   .fb-clip { display:flex; align-items:center; gap:7px; margin-bottom:8px; padding:6px 9px;
     border:1px dashed color-mix(in srgb, var(--accent) 38%, var(--gray-200));
     border-radius:6px; background:color-mix(in srgb, var(--accent) 5%, var(--white));
@@ -770,6 +785,28 @@
     font-family:var(--font); font-size:11px; cursor:pointer; }
   .fb-clip-clear:hover { color:var(--black); border-color:var(--gray-300); }
   .fb-cut { opacity:.5; }
+  .fb-row[hidden] { display:none; }
+  /* The check sits in every row but only appears in selection mode, so the
+     normal list keeps its plain name, size and format columns. */
+  .fb-check { display:none; flex:0 0 auto; align-items:center; justify-content:center;
+    width:16px; height:16px; border:1px solid var(--gray-300); border-radius:3px;
+    background:var(--white); color:var(--white); }
+  .fb-check .ic { width:11px; height:11px; }
+  .fb-list.fb-selecting .fb-check, .fb-row.selected .fb-check { display:inline-flex; }
+  .fb-list.fb-selecting .fb-row[data-path] { cursor:pointer; }
+  .fb-row.selected { background:color-mix(in srgb, var(--accent) 12%, var(--white)); }
+  .fb-row.selected .fb-check { border-color:var(--accent); background:var(--accent); }
+  .fb-selbar { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin-bottom:8px;
+    padding:6px 9px; border:1px solid color-mix(in srgb, var(--accent) 40%, var(--gray-200));
+    border-radius:6px; background:color-mix(in srgb, var(--accent) 7%, var(--white));
+    color:var(--black); font-size:11.5px; }
+  .fb-selbar[hidden] { display:none; }
+  .fb-selcount { font-weight:600; }
+  .fb-selbtn { padding:2px 8px; border:1px solid var(--gray-200); border-radius:4px;
+    background:var(--white); color:var(--gray-700); font-family:var(--font);
+    font-size:11px; cursor:pointer; }
+  .fb-selbtn:hover { color:var(--black); border-color:var(--gray-300); }
+  .fb-selbtn:focus-visible { outline:none; box-shadow:0 0 0 1px var(--accent); }
   .fb-row-menu { background:color-mix(in srgb, var(--accent) 6%, var(--white)); }
   /* The row menu is fixed to the viewport and appended to the body, so the
      modal's own scroll box cannot clip it. */
@@ -788,6 +825,8 @@
   .fb-menu-item[disabled] { color:var(--gray-400); cursor:not-allowed; }
   .fb-menu-item[disabled] .ic { color:var(--gray-300); }
   .fb-menu-sep { height:1px; margin:4px 6px; background:var(--gray-200); }
+  .fb-menu-head { padding:5px 9px 6px; color:var(--gray-600); font-family:var(--mono);
+    font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; }
   .fb-props-modal { width:min(560px,92vw); }
   .fb-props-body { min-height:80px; }
   .fb-props-table { display:flex; flex-direction:column; gap:0; margin-bottom:12px; }
@@ -857,6 +896,8 @@
     .fb-row { gap:7px; }
     .fb-size { width:58px; font-size:10.5px; }
     .fb-format { min-width:46px; padding:1px 3px; font-size:10px; }
+    .fb-search { gap:6px; padding:5px 7px; }
+    .fb-search-count { font-size:10px; }
   }
   @media (max-width:560px) {
     #upload-overlay { padding:12px; }
@@ -1195,7 +1236,14 @@
   .term-stack.term-split-h { flex-direction:row; }
   .term-stack.term-split-v { flex-direction:column; }
   .term-stack.term-split .term-wrap { position:relative; inset:auto; flex:1 1 0; min-width:0; min-height:0; }
-  .term-bar { display:flex; align-items:center; gap:10px; padding:7px 12px; background:var(--gray-50); border-bottom:1px solid var(--gray-200); flex-shrink:0; flex-wrap:wrap; row-gap:6px; }
+  .term-bar { display:flex; align-items:center; gap:10px; padding:7px 12px; background:var(--gray-50); border-bottom:1px solid var(--gray-200); flex-shrink:0; flex-wrap:wrap; row-gap:6px; position:relative; }
+  /* The bar is one row. The menu is transparent on desktop so its buttons keep
+     their old place, and becomes a dropdown only on a phone. */
+  .term-menu { display:contents; }
+  .term-menu-btn { display:none; align-items:center; justify-content:center; width:40px; height:40px; padding:0; border:1px solid var(--gray-200); border-radius:6px; background:var(--white); color:var(--gray-700); cursor:pointer; flex-shrink:0; }
+  .term-menu-btn:hover { background:var(--gray-100); color:var(--black); }
+  .term-menu-btn:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--ring); }
+  .term-menu-btn .ic { width:18px; height:18px; }
   .term-title { font-size:12px; color:var(--gray-600); font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .term-status { font-family:var(--mono); font-size:10.5px; font-weight:700; letter-spacing:.4px; text-transform:uppercase; padding:2px 8px; border-radius:10px; flex-shrink:0; background:var(--gray-200); color:var(--gray-700); }
   .term-status.ok   { background:#16331f; color:#7ee787; }
@@ -1209,13 +1257,17 @@
   [data-theme="dark"] .term-wrap, [data-theme="dark"] .term-host { background:#000; }
   .term-screen-box { position:absolute; left:0; top:0; transform-origin:top left; will-change:transform; }
   .term-screen-box .xterm { width:100%; height:100%; padding:0; }
-  .term-screen-box .xterm-viewport { scrollbar-width:none; }
+  .term-screen-box .xterm-viewport { scrollbar-width:none; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
   .term-screen-box .xterm-viewport::-webkit-scrollbar { width:0; height:0; }
   .term-clear { padding:5px 12px; border:1px solid var(--gray-200); background:var(--white); border-radius:4px; font-size:11px; cursor:pointer; color:var(--gray-600); flex-shrink:0; display:inline-flex; align-items:center; gap:5px; }
   .term-clear:hover { background:var(--gray-100); color:var(--black); }
   .term-clear .ic { width:12px; height:12px; }
   .term-clear.t-full .ic { color:var(--accent); }
-  .term-tools { display:flex; align-items:center; gap:4px; flex-shrink:0; }
+  .term-tools { display:flex; align-items:center; gap:4px; flex-shrink:0; order:-1; }
+  /* Keep the desktop order: tools, title/status, then the action buttons that
+     now live inside the menu wrapper. */
+  .term-title, .term-status { order:0; }
+  .term-stay, .term-clear { order:1; }
   .term-tool { height:27px; min-width:27px; padding:0 7px; display:inline-flex; align-items:center; justify-content:center; gap:5px; border:1px solid var(--gray-200); background:var(--white); border-radius:4px; color:var(--gray-600); font-size:11px; cursor:pointer; flex-shrink:0; }
   .term-tool:hover { background:var(--gray-100); color:var(--black); }
   .term-tool.active { background:var(--accent-soft); color:var(--accent); border-color:var(--accent); }
@@ -1230,6 +1282,24 @@
   .term-view-panel .tvp-mode { padding:4px 8px; border:1px solid var(--gray-200); background:var(--white); color:var(--gray-600); border-radius:4px; font-size:10.5px; cursor:pointer; }
   .term-view-panel .tvp-mode:hover { background:var(--gray-100); color:var(--black); }
   .term-view-panel .tvp-mode.active { background:var(--accent); color:var(--on-accent); border-color:transparent; }
+  /* Touch key bar. It is display:none until a mobile rule below shows it, so
+     desktop keeps the exact layout it had. Buttons are 40px or taller and the
+     row scrolls sideways when the phone is narrow. */
+  .term-keys { display:none; flex-shrink:0; align-items:center; flex-wrap:nowrap; gap:6px; padding:6px 8px;
+    background:var(--gray-50); border-top:1px solid var(--gray-200); overflow-x:auto; overflow-y:hidden;
+    -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  .term-keys::-webkit-scrollbar { height:0; }
+  .tkey { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center;
+    min-width:44px; min-height:40px; padding:0 11px; border:1px solid var(--gray-200); border-radius:6px;
+    background:var(--white); color:var(--gray-700); font-family:var(--display); font-size:12px;
+    font-weight:700; letter-spacing:.3px; cursor:pointer; touch-action:manipulation;
+    user-select:none; -webkit-user-select:none; }
+  .tkey:hover { background:var(--gray-100); color:var(--black); }
+  .tkey:active { background:var(--gray-200); }
+  .tkey:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--ring); }
+  .tkey.active, .tkey[aria-pressed="true"] { background:var(--accent); color:var(--on-accent); border-color:transparent; }
+  .tkey.tkey-arrow { min-width:40px; padding:0 9px; font-family:var(--mono); font-size:11.5px; }
+  .tkey-sep { flex:0 0 auto; width:1px; height:24px; background:var(--gray-200); margin:0 2px; }
   .term-grip { position:absolute; right:0; bottom:0; width:10px; height:10px; z-index:5; border:none; padding:0; cursor:nwse-resize; background:linear-gradient(135deg, transparent 35%, var(--gray-500) 36%, var(--gray-500) 44%, transparent 45%, transparent 55%, var(--gray-500) 56%, var(--gray-500) 64%, transparent 65%); opacity:.35; }
   .term-grip:hover, .term-grip:focus-visible { opacity:.9; }
   body.term-expanded { overflow:hidden; }
@@ -1592,6 +1662,10 @@ html, body { height: 100%; }
 body.mgmt { display: flex; flex-direction: column; min-height: 100dvh; background: var(--white); color: var(--black);
   --mgmt-top-h: 58px;
   --mgmt-bottom-h: 0px;
+  /* Live visual viewport height, updated by JS while the soft keyboard is
+     open. The fallback is the full viewport, so browsers without the API get
+     the ordinary terminal size. */
+  --term-vvh: 100dvh;
   font-family: var(--font); margin: 0; }
 .mgmt-top { display: flex; align-items: center; gap: 14px; padding: 0 18px; height: 58px; flex-shrink: 0;
   border-bottom: 1px solid var(--gray-200); background: var(--white); }
@@ -1612,15 +1686,53 @@ body.mgmt { display: flex; flex-direction: column; min-height: 100dvh; backgroun
 /* desktop vs mobile shells */
 body.mgmt-mobile .mgmt-tabs { display: none; }
 body.mgmt-mobile { --mgmt-top-h: 52px; --mgmt-bottom-h: 56px; }
+body.mgmt-mobile {
+  --term-kb: 0px;
+}
 body.mgmt-mobile .mgmt-top { height: 52px; }
 body.mgmt-mobile .pane-scroll { padding: 14px; }
 body.mgmt-mobile .mobile-tabbar { display: grid; }
 body.mgmt-mobile { padding-bottom: 0; }
 body.mgmt-desktop .mobile-tabbar { display: none; }
+/* Mobile terminal: one compact bar with a menu, a native-scrolling xterm grid
+   with no stretch transform, and touch keys below. The keyboard overlays the
+   page instead of resizing the layout, and the host shifts up by the covered
+   height so the last line stays visible. */
+body.mgmt-mobile .term-bar { position:relative; flex-wrap:nowrap; overflow:visible; gap:6px; padding:6px 8px; }
+body.mgmt-mobile .term-bar > * { flex:0 0 auto; }
+body.mgmt-mobile .term-menu-btn { display:inline-flex; order:-2; }
+body.mgmt-mobile .term-menu { display:none; position:absolute; z-index:40; top:calc(100% + 4px); left:8px; right:8px; flex-direction:column; align-items:stretch; gap:6px; padding:8px; background:var(--white); border:1px solid var(--gray-200); border-radius:10px; box-shadow:var(--shadow); max-height:60vh; overflow-y:auto; }
+body.mgmt-mobile .term-menu.open { display:flex; }
+body.mgmt-mobile .term-menu .term-tools { display:none; }
+body.mgmt-mobile .term-menu .term-stay,
+body.mgmt-mobile .term-menu .term-clear { display:flex; width:100%; min-height:40px; padding:0 12px; justify-content:flex-start; }
+body.mgmt-mobile .term-title { display:none; }
+body.mgmt-mobile .term-status { margin-left:auto; }
+body.mgmt-mobile .term-view-panel { display:none !important; }
+body.mgmt-mobile .term-grip { display:none; }
+body.mgmt-mobile .term-keys { display:flex; }
+body.mgmt-mobile.term-kb-open .term-keys { display:none; }
+body.mgmt-mobile .term-host { transform:translateY(calc(-1 * var(--term-kb, 0px))); touch-action:pan-y; }
+body.mgmt-mobile .term-screen-box { inset:0; width:100% !important; height:100% !important; transform:none !important; will-change:auto; }
+body.mgmt-mobile .term-screen-box .xterm-viewport { touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+body.mgmt-mobile .term-tabs { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
 @media (max-width: 720px) {
   body.mgmt-desktop .mgmt-tabs { display: none; }
   body.mgmt-desktop { --mgmt-bottom-h: 56px; }
   body.mgmt-desktop .mobile-tabbar { display: grid; }
+  .term-bar { position:relative; flex-wrap:nowrap; overflow:visible; }
+  .term-menu-btn { display:inline-flex; }
+  .term-menu { display:none; position:absolute; z-index:40; top:calc(100% + 4px); left:8px; right:8px; flex-direction:column; align-items:stretch; gap:6px; padding:8px; background:var(--white); border:1px solid var(--gray-200); border-radius:10px; box-shadow:var(--shadow); max-height:60vh; overflow-y:auto; }
+  .term-menu.open { display:flex; }
+  .term-menu .term-tools { display:none; }
+  .term-menu .term-stay, .term-menu .term-clear { display:flex; width:100%; min-height:40px; padding:0 12px; justify-content:flex-start; }
+  .term-title, .term-view-panel, .term-grip { display:none !important; }
+  .term-status { margin-left:auto; }
+  .term-keys { display:flex; }
+  body.term-kb-open .term-keys { display:none; }
+  .term-host { transform:translateY(calc(-1 * var(--term-kb, 0px))); touch-action:pan-y; }
+  .term-screen-box { inset:0; width:100% !important; height:100% !important; transform:none !important; will-change:auto; }
+  .term-clear, .term-tool { min-height:40px; }
 }
 .mobile-tabbar { position: sticky; bottom: 0; }
 

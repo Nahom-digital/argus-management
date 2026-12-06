@@ -483,38 +483,217 @@ function renderRecoveryCodes(codes){
 /* ================= SERVER ================= */
 const HIST_LEN=40;
 let cpuHist=[],ramHist=[],netInHist=[],netOutHist=[];
-let serverPollTimer=null, serverStaticTimer=null, serverStaticLoaded=false;
-let remotePollTimer=null, remoteStaticTimer=null, remoteStaticLoaded=false;
+let serverPollTimer=null, serverStaticLoaded=false;
+let remotePollTimer=null, remoteStaticLoaded=false;
 let serverListTimer=null;
 let _srvList=[], _srvActive='local', _srvListLoaded=false, _srvRailBusy=false;
 let _srvRailInfo={is_admin:false,local:{name:'This server'}};
 let remoteCpuHist=[],remoteRamHist=[],remoteNetInHist=[],remoteNetOutHist=[];
 let remoteStatsBusyFor=null, remoteStaticBusyFor=null;
 
+/* ---- live telemetry ------------------------------------------------------
+   One websocket per channel carries everything the dashboard needs: a static
+   frame when it connects, then a stats frame every second. The HTTP pollers
+   stay as the fallback for an old panel or a proxy that will not pass a
+   socket, and both paths render through the same apply* function so they
+   cannot drift. The browser never sends anything, so a superseded socket has
+   one job: stay quiet until it is closed. */
+const STATS_BACKOFF=[1000,2000,4000,8000,15000];
+const STATS_WATCHDOG_MS=6000;
+const STATS_PROBE_MS=30000;
+const STATS_FALLBACK_AFTER=6;
+function statsStream(){
+  return {ws:null,attempt:0,retry:null,watchdog:null,last:0,denied:false,
+          open:null,startHTTP:null,onRefused:null};
+}
+let _localStream=statsStream(), _remoteStream=statsStream();
+
+function statsUrl(path){
+  // BASE is the panel prefix. The server strips it before routing, so the
+  // socket path has to carry it like every HTTP path in this file.
+  return (location.protocol==='https:'?'wss':'ws')+'://'+location.host+BASE+path;
+}
+function statsParse(ev){
+  if(!ev||typeof ev.data!=='string') return null;
+  try{ const msg=JSON.parse(ev.data); return msg&&msg.data?msg:null; }
+  catch(e){ return null; }
+}
+function statsCloseSocket(st){
+  if(st.retry){ clearTimeout(st.retry); st.retry=null; }
+  if(st.watchdog){ clearTimeout(st.watchdog); st.watchdog=null; }
+  const ws=st.ws;
+  st.ws=null;   // before close(), so a deliberate close is not read as a loss
+  if(ws){ try{ ws.close(); }catch(e){} }
+}
+function statsStop(st){
+  statsCloseSocket(st);
+  st.attempt=0;
+}
+function statsArmWatchdog(st,ws){
+  if(st.watchdog) clearTimeout(st.watchdog);
+  st.last=Date.now();
+  /* A proxy that keeps the handshake open but forwards nothing looks exactly
+     like a healthy socket. Six silent seconds is not a live dashboard. */
+  st.watchdog=setTimeout(function(){
+    st.watchdog=null;
+    if(st.ws!==ws) return;
+    st.ws=null;
+    try{ ws.close(); }catch(e){}
+    statsLost(st,{code:0});
+  },STATS_WATCHDOG_MS);
+}
+function statsRetry(st,delay){
+  if(st.retry) clearTimeout(st.retry);
+  st.retry=setTimeout(function(){
+    st.retry=null;
+    if(st.open) st.open();
+  },delay);
+}
+function statsLost(st,ev){
+  if(st.retry){ clearTimeout(st.retry); st.retry=null; }
+  if(st.watchdog){ clearTimeout(st.watchdog); st.watchdog=null; }
+  if(ev&&ev.code===1008){
+    /* Refused, or the session is gone. A retry cannot fix either, so stop
+       here and let the HTTP path answer once: a 401 there still redirects. */
+    st.attempt=0;
+    if(st.onRefused) st.onRefused();
+    return;
+  }
+  st.attempt++;
+  if(st.attempt>=STATS_FALLBACK_AFTER){
+    /* The socket is not coming back soon. Keep the panel usable over HTTP and
+       probe the socket on a slow clock so a fixed proxy is picked up again. */
+    if(st.startHTTP) st.startHTTP();
+    statsRetry(st,STATS_PROBE_MS);
+    return;
+  }
+  statsRetry(st,STATS_BACKOFF[Math.min(st.attempt-1,STATS_BACKOFF.length-1)]);
+}
+function statsSocketClosed(st,ws,ev){
+  if(st.ws!==ws) return;   // a replaced socket must not start a second stream
+  st.ws=null;
+  statsLost(st,ev||{});
+}
+function statsHandleFrame(st,ws,ev,onFrame){
+  if(st.ws!==ws) return;
+  const msg=statsParse(ev); if(!msg) return;
+  st.attempt=0;
+  statsArmWatchdog(st,ws);
+  onFrame(msg);
+}
+function statsWake(st,open){
+  if(st.ws&&st.ws.readyState===WebSocket.CONNECTING) return;
+  /* A socket kept open through a hidden tab can be half dead. A frame inside
+     the watchdog window is proof it is alive; anything older is replaced now
+     rather than waiting for the watchdog to notice. */
+  if(st.ws&&st.ws.readyState===WebSocket.OPEN&&st.last&&Date.now()-st.last<STATS_WATCHDOG_MS) return;
+  if(st.retry){ clearTimeout(st.retry); st.retry=null; }
+  open();
+}
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden||CURRENT!=='server') return;
+  if(_srvActive==='local') statsWake(_localStream,connectLocalStats);
+  else statsWake(_remoteStream,function(){ connectRemoteStats(_srvActive); });
+});
+
+function startLocalHTTPFallback(){
+  if(serverPollTimer) return;
+  pollServerStats();
+  if(!serverStaticLoaded) loadServerStatic();
+  serverPollTimer=setInterval(pollServerStats,1500);
+}
+function stopLocalHTTPFallback(){
+  if(serverPollTimer){ clearInterval(serverPollTimer); serverPollTimer=null; }
+}
+function startRemoteHTTPFallback(){
+  if(remotePollTimer||_srvActive==='local') return;
+  if(!remoteStaticLoaded) loadRemoteStatic();
+  pollRemoteStats();
+  remotePollTimer=setInterval(pollRemoteStats,1500);
+}
+function stopRemoteHTTPFallback(){
+  if(remotePollTimer){ clearInterval(remotePollTimer); remotePollTimer=null; }
+}
+function localStatsRefused(){
+  stopLocalHTTPFallback();
+  if(CURRENT!=='server'||_srvActive!=='local') return;
+  pollServerStats();
+}
+function remoteStatsRefused(id){
+  _remoteStream.denied=true;
+  stopRemoteHTTPFallback();
+  if(_srvActive!==id) return;
+  pollRemoteStats();
+}
+
+function connectLocalStats(){
+  const st=_localStream;
+  statsCloseSocket(st);
+  if(CURRENT!=='server'||_srvActive!=='local') return;
+  st.open=connectLocalStats;
+  st.startHTTP=startLocalHTTPFallback;
+  st.onRefused=localStatsRefused;
+  let ws;
+  try{ ws=new WebSocket(statsUrl('/ws/system/stats')); }
+  catch(e){ statsLost(st,{}); return; }
+  st.ws=ws;
+  ws.onmessage=function(ev){
+    statsHandleFrame(st,ws,ev,function(msg){
+      /* The socket works, so the fallback has nothing left to do. */
+      stopLocalHTTPFallback();
+      if(msg.type==='static') applyServerStatic(msg.data);
+      else if(msg.type==='stats') applyLocalStats(msg.data);
+    });
+  };
+  ws.onopen=function(){ if(st.ws===ws) statsArmWatchdog(st,ws); };
+  ws.onerror=function(){};
+  ws.onclose=function(ev){ statsSocketClosed(st,ws,ev); };
+  statsArmWatchdog(st,ws);
+}
+function connectRemoteStats(id){
+  const st=_remoteStream;
+  statsCloseSocket(st);
+  if(!id||id==='local'||_srvActive!==id||st.denied) return;
+  st.open=function(){ connectRemoteStats(_srvActive); };
+  st.startHTTP=startRemoteHTTPFallback;
+  st.onRefused=function(){ remoteStatsRefused(id); };
+  let ws;
+  try{ ws=new WebSocket(statsUrl('/ws/merge-stats?server='+encodeURIComponent(id))); }
+  catch(e){ statsLost(st,{}); return; }
+  st.ws=ws;
+  ws.onmessage=function(ev){
+    statsHandleFrame(st,ws,ev,function(msg){
+      if(_srvActive!==id) return;
+      stopRemoteHTTPFallback();
+      if(msg.type==='static') applyRemoteStatic(id,msg.data);
+      else if(msg.type==='stats') applyRemoteStats(msg.data);
+    });
+  };
+  ws.onopen=function(){ if(st.ws===ws) statsArmWatchdog(st,ws); };
+  ws.onerror=function(){};
+  ws.onclose=function(ev){ statsSocketClosed(st,ws,ev); };
+  statsArmWatchdog(st,ws);
+}
+
 function startServerPolling(){
   if(!_srvListLoaded) loadServerList();
   if(serverListTimer) clearInterval(serverListTimer);
   serverListTimer=setInterval(loadServerList,15000);
-  if(_srvActive!=='local'){ startRemotePolling(); return; }
+  if(_srvActive!=='local'){ statsStop(_localStream); startRemotePolling(); return; }
   stopRemotePolling();
-  if(!serverStaticLoaded) loadServerStatic();
-  pollServerStats();
-  if(serverPollTimer) clearInterval(serverPollTimer);
-  serverPollTimer=setInterval(pollServerStats,1500);
-  // Temperature, fan, battery and the IPs move, so the panel is re-read on a
-  // slow clock. One request feeds both the fixed facts and the moving ones.
-  if(serverStaticTimer) clearInterval(serverStaticTimer);
-  serverStaticTimer=setInterval(loadServerStatic,15000);
+  /* One socket feeds both the fixed facts and the moving numbers, so there is
+     no separate static clock to leave running behind this view. */
+  connectLocalStats();
 }
 function stopServerPolling(){
   if(serverPollTimer){ clearInterval(serverPollTimer); serverPollTimer=null; }
-  if(serverStaticTimer){ clearInterval(serverStaticTimer); serverStaticTimer=null; }
   if(serverListTimer){ clearInterval(serverListTimer); serverListTimer=null; }
+  statsStop(_localStream);
   stopRemotePolling();
 }
 function stopRemotePolling(){
   if(remotePollTimer){ clearInterval(remotePollTimer); remotePollTimer=null; }
-  if(remoteStaticTimer){ clearInterval(remoteStaticTimer); remoteStaticTimer=null; }
+  statsStop(_remoteStream);
 }
 function remoteServer(id){
   return (_srvList||[]).find(s=>s.id===id)||null;
@@ -548,9 +727,10 @@ async function loadServerList(){
     }
     renderServerRail(d);
     if(_srvActive!=='local'){
-      if(!remotePollTimer){
-        // showRemoteDown stops the timers so a dead host is not hammered.
-        // The server-list tick is the slow retry that notices it came back.
+      if(!_remoteStream.ws&&!_remoteStream.retry&&!remotePollTimer&&!_remoteStream.denied){
+        // showRemoteDown stops the stream so a dead host is not hammered, and
+        // a 1008 stop waits for the person to pick the server again. The
+        // server-list tick is the slow retry that notices a host came back.
         remoteStaticLoaded=false;
         startRemotePolling();
       }else{
@@ -621,6 +801,9 @@ function selectServer(id,silent){
   if(id!=='local'&&!remoteServer(id)) return;
   if(_srvActive===id&&silent){ syncRemoteChrome(); return; }
   _srvActive=id;
+  // A deliberate switch is the one thing that clears a refused stream, so a
+  // 1008 stop cannot be reopened by the server-list tick behind the person.
+  _remoteStream.denied=false;
   renderServerRail();
   stopServerPolling();
   const local=$('local-server-view'), remote=$('remote-server-view');
@@ -648,14 +831,16 @@ function selectServer(id,silent){
   startServerPolling();
 }
 function startRemotePolling(){
-  if(_srvActive==='local') return;
+  if(_srvActive==='local'||_remoteStream.denied) return;
+  const id=_srvActive;
   stopRemotePolling();
-  if(!remoteStaticLoaded) loadRemoteStatic();
-  pollRemoteStats();
-  remotePollTimer=setInterval(pollRemoteStats,1500);
-  remoteStaticTimer=setInterval(loadRemoteStatic,15000);
+  connectRemoteStats(id);
 }
-function refreshRemoteServer(){ if(_srvActive!=='local'){ remoteStaticLoaded=false; loadRemoteStatic(); pollRemoteStats(); } else startServerPolling(); }
+function refreshRemoteServer(){
+  if(_srvActive==='local'){ startServerPolling(); return; }
+  _remoteStream.denied=false;
+  connectRemoteStats(_srvActive);
+}
 async function moveServerRail(id,delta){
   if(_srvRailBusy) return;
   const ids=_srvList.map(s=>s.id), at=ids.indexOf(id), to=at+delta;
@@ -669,6 +854,17 @@ async function moveServerRail(id,delta){
   }catch(e){ appToast('Could not reorder servers','err'); }
   _srvRailBusy=false;
 }
+function applyRemoteStatic(id,d){
+  if(!d||_srvActive!==id) return;
+  const grid=$('r-device-grid');
+  if(!grid){ remoteStaticLoaded=true; return; }
+  // A frame can land while a copy button is focused. Never steal focus.
+  const active=document.activeElement;
+  if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ remoteStaticLoaded=true; return; }
+  grid.innerHTML=renderDeviceInfo(d,{fanControl:remoteHasMetric(id)});
+  remoteStaticLoaded=true;
+  showRemoteUp();
+}
 async function loadRemoteStatic(){
   if(_srvActive==='local'||remoteStaticBusyFor===_srvActive) return;
   const id=_srvActive, grid=$('r-device-grid'); if(!grid) return;
@@ -679,11 +875,7 @@ async function loadRemoteStatic(){
     const d=await r.json();
     if(_srvActive!==id) return;
     if(!r.ok){ showRemoteDown(d.error||'That server is unreachable.', d.server_status); return; }
-    const active=document.activeElement;
-    if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ remoteStaticLoaded=true; return; }
-    grid.innerHTML=renderDeviceInfo(d,{fanControl:remoteHasMetric(id)});
-    remoteStaticLoaded=true;
-    showRemoteUp();
+    applyRemoteStatic(id,d);
   }catch(e){}
   finally{ if(remoteStaticBusyFor===id) remoteStaticBusyFor=null; }
 }
@@ -721,41 +913,47 @@ async function pollRemoteStats(){
     const d=await r.json();
     if(_srvActive!==id) return;
     if(!r.ok){ showRemoteDown(d.error||'That server is unreachable.', d.server_status); return; }
-    showRemoteUp();
-    if(d.cpu_percent!=null){
-      pushHist(remoteCpuHist,d.cpu_percent);
-      if($('r-cpu-now')) $('r-cpu-now').textContent=d.cpu_percent.toFixed(0)+'%';
-      if($('r-cpu-foot')) $('r-cpu-foot').textContent=`${d.processes||0} procs · uptime ${fmtUptime(d.uptime_seconds)}`;
-      renderCoreBars(d.cpu_per_core,'r-core-bars');
-      drawLineChart('r-chart-cpu',[remoteCpuHist],100,['--black']);
-    }
-    if(d.ram){
-      pushHist(remoteRamHist,d.ram.percent);
-      if($('r-ram-now')) $('r-ram-now').textContent=d.ram.percent.toFixed(0)+'%';
-      if($('r-ram-foot')) $('r-ram-foot').textContent=`${d.ram.used_h} / ${d.ram.total_h}`+(d.swap&&d.swap.total?` · swap ${d.swap.used_h}`:'');
-      drawLineChart('r-chart-ram',[remoteRamHist],100,['--black']);
-    }
-    if(d.net){
-      pushHist(remoteNetInHist,d.net.rate_in); pushHist(remoteNetOutHist,d.net.rate_out);
-      if($('r-net-now')){
-        $('r-net-now').innerHTML=`<span>&darr;${esc(compactRate(d.net.rate_in_h))}</span><span>&uarr;${esc(compactRate(d.net.rate_out_h))}</span>`;
-      }
-      if($('r-net-foot')) $('r-net-foot').textContent=`total ↓${d.net.total_in_h} ↑${d.net.total_out_h}`;
-      const max=Math.max(1,...remoteNetInHist,...remoteNetOutHist);
-      drawLineChart('r-chart-net',[remoteNetInHist,remoteNetOutHist],max,['--success','--warn']);
-    }
-    if(d.disk){
-      if($('r-disk-now')) $('r-disk-now').textContent=d.disk.percent.toFixed(0)+'%';
-      if($('r-disk-foot')) $('r-disk-foot').textContent=`${d.disk.used_h} / ${d.disk.total_h}`;
-      const fill=$('r-disk-fill');
-      if(fill){ fill.style.transform='scaleX('+Math.max(0,Math.min(1,d.disk.percent/100)).toFixed(4)+')'; fill.style.background=barColor(d.disk.percent); }
-    }
-    if(d.load){
-      if($('r-load-now')) $('r-load-now').textContent=d.load['1'].toFixed(2);
-      if($('r-load-foot')) $('r-load-foot').textContent=`${d.load['1']} / ${d.load['5']} / ${d.load['15']}`;
-    }
+    applyRemoteStats(d);
   }catch(e){}
   finally{ if(remoteStatsBusyFor===id) remoteStatsBusyFor=null; }
+}
+function applyRemoteStats(d){
+  if(!d) return;
+  showRemoteUp();
+  /* A linked payload is filtered by the account scopes, so any block below
+     can be absent. Every read stays behind its own guard. */
+  if(d.cpu_percent!=null){
+    pushHist(remoteCpuHist,d.cpu_percent);
+    if($('r-cpu-now')) $('r-cpu-now').textContent=d.cpu_percent.toFixed(0)+'%';
+    if($('r-cpu-foot')) $('r-cpu-foot').textContent=`${d.processes||0} procs · uptime ${fmtUptime(d.uptime_seconds||0)}`;
+    renderCoreBars(d.cpu_per_core,'r-core-bars');
+    drawLineChart('r-chart-cpu',[remoteCpuHist],100,['--black']);
+  }
+  if(d.ram&&d.ram.percent!=null){
+    pushHist(remoteRamHist,d.ram.percent);
+    if($('r-ram-now')) $('r-ram-now').textContent=d.ram.percent.toFixed(0)+'%';
+    if($('r-ram-foot')) $('r-ram-foot').textContent=`${d.ram.used_h||''} / ${d.ram.total_h||''}`+(d.swap&&d.swap.total?` · swap ${d.swap.used_h}`:'');
+    drawLineChart('r-chart-ram',[remoteRamHist],100,['--black']);
+  }
+  if(d.net){
+    pushHist(remoteNetInHist,d.net.rate_in||0); pushHist(remoteNetOutHist,d.net.rate_out||0);
+    if($('r-net-now')){
+      $('r-net-now').innerHTML=`<span>&darr;${esc(compactRate(d.net.rate_in_h))}</span><span>&uarr;${esc(compactRate(d.net.rate_out_h))}</span>`;
+    }
+    if($('r-net-foot')) $('r-net-foot').textContent=`total ↓${d.net.total_in_h||''} ↑${d.net.total_out_h||''}`;
+    const max=Math.max(1,...remoteNetInHist,...remoteNetOutHist);
+    drawLineChart('r-chart-net',[remoteNetInHist,remoteNetOutHist],max,['--success','--warn']);
+  }
+  if(d.disk&&d.disk.percent!=null){
+    if($('r-disk-now')) $('r-disk-now').textContent=d.disk.percent.toFixed(0)+'%';
+    if($('r-disk-foot')) $('r-disk-foot').textContent=`${d.disk.used_h||''} / ${d.disk.total_h||''}`;
+    const fill=$('r-disk-fill');
+    if(fill){ fill.style.transform='scaleX('+Math.max(0,Math.min(1,d.disk.percent/100)).toFixed(4)+')'; fill.style.background=barColor(d.disk.percent); }
+  }
+  if(d.load&&d.load['1']!=null){
+    if($('r-load-now')) $('r-load-now').textContent=d.load['1'].toFixed(2);
+    if($('r-load-foot')) $('r-load-foot').textContent=`${d.load['1']||0} / ${d.load['5']||0} / ${d.load['15']||0}`;
+  }
 }
 
 function fanText(d){
@@ -1271,52 +1469,83 @@ async function fanPrepare(btn){
   finally{ _fanPreparing=false; _fanSig=''; _fanFetch(); }
 }
 
+function applyServerStatic(d){
+  if(!d) return;
+  const grid=$('device-grid');
+  if(!grid){ serverStaticLoaded=true; return; }
+  // A frame can land while a copy button is focused. Never steal focus.
+  const active=document.activeElement;
+  if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ serverStaticLoaded=true; return; }
+  grid.innerHTML=renderDeviceInfo(d);
+  fanSyncTile();
+  serverStaticLoaded=true;
+}
 async function loadServerStatic(){
   try{
-    const r=await api('/api/system/static'); if(!r||!r.ok) return; const d=await r.json();
-    const grid=$('device-grid');
-    if(!grid){ serverStaticLoaded=true; return; }
-    // The panel redraws every 15 seconds. Never steal focus from a copy button.
-    const active=document.activeElement;
-    if(active&&grid.contains(active)&&active.tagName==='BUTTON'){ serverStaticLoaded=true; return; }
-    grid.innerHTML=renderDeviceInfo(d);
-    fanSyncTile();
-    serverStaticLoaded=true;
+    const r=await api('/api/system/static'); if(!r||!r.ok) return;
+    applyServerStatic(await r.json());
   }catch(e){}
 }
 async function pollServerStats(){
   try{
-    const r=await api('/api/system/stats'); if(!r||!r.ok) return; const d=await r.json();
-    pushHist(cpuHist,d.cpu_percent); pushHist(ramHist,d.ram.percent);
-    pushHist(netInHist,d.net.rate_in); pushHist(netOutHist,d.net.rate_out);
-    $('m-cpu-now').textContent=d.cpu_percent.toFixed(0)+'%';
-    $('m-cpu-foot').textContent=`${d.processes} procs · uptime ${fmtUptime(d.uptime_seconds)}`;
-    $('m-ram-now').textContent=d.ram.percent.toFixed(0)+'%';
-    $('m-ram-foot').textContent=`${d.ram.used_h} / ${d.ram.total_h}`+(d.swap.total?` · swap ${d.swap.used_h}`:'');
-    const netNow=$('m-net-now');
-    netNow.classList.add('net-now');
-    const netHead=netNow.closest('.metric-head');
-    if(netHead) netHead.classList.add('net-head');
-    netNow.innerHTML=`<span>&darr;${esc(compactRate(d.net.rate_in_h))}</span><span>&uarr;${esc(compactRate(d.net.rate_out_h))}</span>`;
-    netNow.title=`In ${d.net.rate_in_h} · Out ${d.net.rate_out_h}`;
-    const netFoot=`total ↓${d.net.total_in_h} ↑${d.net.total_out_h}`;
-    $('m-net-foot').textContent=netFoot;
-    $('m-net-foot').title=netFoot;
-    $('m-disk-now').textContent=d.disk.percent.toFixed(0)+'%';
-    $('m-disk-foot').textContent=`${d.disk.used_h} / ${d.disk.total_h}`;
-    // scaleX rather than width: same picture, no layout pass on every sample.
-    $('disk-fill').style.transform='scaleX('+Math.max(0,Math.min(1,d.disk.percent/100)).toFixed(4)+')';
-    $('disk-fill').style.background=barColor(d.disk.percent);
-    $('m-load-now').textContent=d.load['1'].toFixed(2);
-    $('m-load-foot').textContent=`${d.load['1']} / ${d.load['5']} / ${d.load['15']}`;
-    renderCoreBars(d.cpu_per_core);
-    drawLineChart('chart-cpu',[cpuHist],100,['--black']);
-    drawLineChart('chart-ram',[ramHist],100,['--black']);
-    const netMax=Math.max(1,...netInHist,...netOutHist);
-    // drawLineChart resolves a leading "--" through getComputedStyle, so these
-    // follow the theme instead of staying light-mode green and orange.
-    drawLineChart('chart-net',[netInHist,netOutHist],netMax,['--success','--warn']);
+    const r=await api('/api/system/stats'); if(!r||!r.ok) return;
+    applyLocalStats(await r.json());
   }catch(e){}
+}
+function applyLocalStats(d){
+  if(!d) return;
+  if(d.cpu_percent!=null) pushHist(cpuHist,d.cpu_percent);
+  if(d.ram&&d.ram.percent!=null) pushHist(ramHist,d.ram.percent);
+  if(d.net&&d.net.rate_in!=null) pushHist(netInHist,d.net.rate_in);
+  if(d.net&&d.net.rate_out!=null) pushHist(netOutHist,d.net.rate_out);
+  if(d.cpu_percent!=null){
+    const now=$('m-cpu-now'); if(now) now.textContent=d.cpu_percent.toFixed(0)+'%';
+    const foot=$('m-cpu-foot');
+    if(foot) foot.textContent=`${d.processes||0} procs · uptime ${fmtUptime(d.uptime_seconds||0)}`;
+  }
+  if(d.ram&&d.ram.percent!=null){
+    const now=$('m-ram-now'); if(now) now.textContent=d.ram.percent.toFixed(0)+'%';
+    const foot=$('m-ram-foot');
+    if(foot) foot.textContent=`${d.ram.used_h||''} / ${d.ram.total_h||''}`+(d.swap&&d.swap.total?` · swap ${d.swap.used_h}`:'');
+  }
+  if(d.net){
+    const netNow=$('m-net-now');
+    if(netNow){
+      netNow.classList.add('net-now');
+      const netHead=netNow.closest('.metric-head');
+      if(netHead) netHead.classList.add('net-head');
+      netNow.innerHTML=`<span>&darr;${esc(compactRate(d.net.rate_in_h))}</span><span>&uarr;${esc(compactRate(d.net.rate_out_h))}</span>`;
+      netNow.title=`In ${d.net.rate_in_h} · Out ${d.net.rate_out_h}`;
+    }
+    const netFootEl=$('m-net-foot');
+    if(netFootEl){
+      const netFoot=`total ↓${d.net.total_in_h||''} ↑${d.net.total_out_h||''}`;
+      netFootEl.textContent=netFoot;
+      netFootEl.title=netFoot;
+    }
+  }
+  if(d.disk&&d.disk.percent!=null){
+    const now=$('m-disk-now'); if(now) now.textContent=d.disk.percent.toFixed(0)+'%';
+    const foot=$('m-disk-foot'); if(foot) foot.textContent=`${d.disk.used_h||''} / ${d.disk.total_h||''}`;
+    // scaleX rather than width: same picture, no layout pass on every sample.
+    const fill=$('disk-fill');
+    if(fill){
+      fill.style.transform='scaleX('+Math.max(0,Math.min(1,d.disk.percent/100)).toFixed(4)+')';
+      fill.style.background=barColor(d.disk.percent);
+    }
+  }
+  if(d.load&&d.load['1']!=null){
+    const now=$('m-load-now'); if(now) now.textContent=d.load['1'].toFixed(2);
+    const foot=$('m-load-foot');
+    if(foot) foot.textContent=`${d.load['1']||0} / ${d.load['5']||0} / ${d.load['15']||0}`;
+  }
+  renderCoreBars(d.cpu_per_core);
+  drawLineChart('chart-cpu',[cpuHist],100,['--black']);
+  drawLineChart('chart-ram',[ramHist],100,['--black']);
+  const netMax=Math.max(1,...netInHist,...netOutHist);
+  // drawLineChart resolves a leading "--" through getComputedStyle, so these
+  // follow the theme instead of staying light-mode green and orange.
+  drawLineChart('chart-net',[netInHist,netOutHist],netMax,['--success','--warn']);
 }
 function pushHist(a,v){
   if(a.length===0){ for(let i=0;i<HIST_LEN;i++) a.push(v); return; } // full-width from the first sample, not one dot at the right
@@ -1934,6 +2163,246 @@ function fbSetClip(mode,target){
   appToast(mode==='cut'?'Ready to move':'Copied','ok');
   browseDir(_fbPath);
 }
+/* ---- file browser: search and selection ---------------------------------
+   The folder is already on screen, so search filters the rows and never asks
+   the server again. Selection is a set of paths; bulk actions read each row's
+   own data flags, so a protected item is skipped the same way a single one is. */
+let _fbQuery='', _fbSelOn=false, _fbSelAnchor=null;
+const _fbSel=new Set();
+function fbRowEntry(row){
+  return {
+    path:row.dataset.path, name:row.dataset.name,
+    is_dir:row.dataset.dir==='1',
+    is_link:row.dataset.link==='1',
+    deletable:row.dataset.deletable==='1',
+    downloadable:row.dataset.downloadable==='1',
+    size:Number(row.dataset.size||0)
+  };
+}
+function fbSelEntries(){
+  const out=[];
+  document.querySelectorAll('#fb-list .fb-row[data-path]').forEach(row=>{
+    if(_fbSel.has(row.dataset.path)) out.push(fbRowEntry(row));
+  });
+  return out;
+}
+function fbSearchHtml(){
+  return `<div class="fb-search">`+
+    `<svg class="ic" aria-hidden="true"><use href="#ic-search"/></svg>`+
+    `<input type="search" id="fb-search-input" placeholder="Search this folder" `+
+    `aria-label="Search this folder" autocomplete="off" `+
+    `oninput="fbOnSearch(this.value)" onkeydown="fbSearchKey(event)">`+
+    `<span class="fb-search-count" id="fb-search-count" aria-live="polite"></span>`+
+    `<button class="fb-search-clear" id="fb-search-clear" type="button" hidden `+
+    `aria-label="Clear search" onclick="fbClearSearch()">Clear</button>`+
+    `</div>`;
+}
+function fbOnSearch(value){
+  _fbQuery=String(value==null?'':value);
+  fbApplyFilter();
+}
+function fbClearSearch(){
+  _fbQuery='';
+  const input=$('fb-search-input');
+  if(input) input.value='';
+  fbApplyFilter();
+  if(input){ try{ input.focus(); }catch(e){} }
+}
+function fbSearchKey(ev){
+  if(ev.key!=='Escape'||!_fbQuery) return;
+  /* Escape belongs to the search box while it holds a query, not to the
+     drawer that would otherwise close under it. */
+  ev.preventDefault(); ev.stopPropagation();
+  fbClearSearch();
+}
+function fbApplyFilter(){
+  const list=$('fb-list');
+  if(!list) return;
+  const query=_fbQuery.trim();
+  const needle=query.toLowerCase();
+  const rows=Array.from(list.querySelectorAll('.fb-row[data-path]'));
+  let shown=0;
+  rows.forEach(row=>{
+    const hit=!needle||String(row.dataset.name||'').toLowerCase().indexOf(needle)>=0;
+    row.hidden=!hit;
+    if(hit) shown++;
+  });
+  const count=$('fb-search-count');
+  if(count) count.textContent=needle?`${shown} of ${rows.length}`:'';
+  const clear=$('fb-search-clear');
+  if(clear) clear.hidden=!needle;
+  const empty=$('fb-search-empty');
+  if(empty){
+    empty.hidden=!(needle&&!shown);
+    if(!empty.hidden) empty.textContent=`No files match "${query}".`;
+  }
+}
+function fbSelBarHtml(){
+  return `<div class="fb-selbar" id="fb-selbar" hidden>`+
+    `<span class="fb-selcount" id="fb-selcount" aria-live="polite">0 selected</span>`+
+    `<button class="fb-selbtn" type="button" onclick="fbSelAll()">Select all</button>`+
+    `<button class="fb-selbtn" type="button" onclick="fbSelClear()">Clear</button>`+
+    `<button class="fb-selbtn" type="button" onclick="fbSelExit()">Exit select</button>`+
+    `</div>`;
+}
+function fbSyncSelection(){
+  const list=$('fb-list');
+  if(list) list.classList.toggle('fb-selecting',_fbSelOn);
+  document.querySelectorAll('#fb-list .fb-row[data-path]').forEach(row=>{
+    row.classList.toggle('selected',_fbSel.has(row.dataset.path));
+  });
+  const bar=$('fb-selbar');
+  if(!bar) return;
+  bar.hidden=!(_fbSelOn||_fbSel.size);
+  const count=$('fb-selcount');
+  if(count) count.textContent=`${_fbSel.size} selected`;
+}
+function fbSelReset(){
+  _fbSel.clear(); _fbSelOn=false; _fbSelAnchor=null;
+}
+function fbSelEnter(entry){
+  if(!entry) return;
+  _fbSelOn=true;
+  _fbSel.add(entry.path);
+  _fbSelAnchor=entry.path;
+  fbSyncSelection();
+}
+function fbSelToggle(path){
+  if(_fbSel.has(path)) _fbSel.delete(path); else _fbSel.add(path);
+}
+function fbSelRange(from,to){
+  const rows=Array.from(document.querySelectorAll('#fb-list .fb-row[data-path]'))
+    .filter(row=>!row.hidden);
+  const a=rows.findIndex(row=>row.dataset.path===from);
+  const b=rows.findIndex(row=>row.dataset.path===to);
+  if(a<0||b<0){ _fbSel.add(to); return; }
+  for(let i=Math.min(a,b);i<=Math.max(a,b);i++) _fbSel.add(rows[i].dataset.path);
+}
+function fbSelAll(){
+  document.querySelectorAll('#fb-list .fb-row[data-path]').forEach(row=>{
+    if(!row.hidden) _fbSel.add(row.dataset.path);
+  });
+  _fbSelOn=true;
+  fbSyncSelection();
+}
+function fbSelClear(){ _fbSel.clear(); fbSyncSelection(); }
+function fbSelExit(){ fbSelReset(); fbSyncSelection(); }
+/* Capture phase: it runs before the folder name's own onclick, so a click in
+   selection mode toggles instead of navigating. In normal mode this handler
+   does nothing unless a modifier says the click is about selection. */
+function fbRowClick(ev){
+  if(_srvDetailKind!=='disk') return;
+  const row=ev.target&&ev.target.closest?ev.target.closest('.fb-row[data-path]'):null;
+  if(!row) return;
+  const list=$('fb-list');
+  if(!list||!list.contains(row)) return;
+  const modified=ev.ctrlKey||ev.metaKey||ev.shiftKey;
+  if(!_fbSelOn&&!modified) return;
+  ev.preventDefault(); ev.stopPropagation();
+  _fbSelOn=true;
+  if(ev.shiftKey&&_fbSelAnchor&&_fbSelAnchor!==row.dataset.path){
+    fbSelRange(_fbSelAnchor,row.dataset.path);
+  }else{
+    fbSelToggle(row.dataset.path);
+  }
+  _fbSelAnchor=row.dataset.path;
+  fbSyncSelection();
+}
+function fbSelDownload(){
+  const entries=fbSelEntries();
+  if(!entries.length) return;
+  let started=0, skipped=0;
+  entries.forEach(entry=>{
+    if(!fbCanDownload(entry)){ skipped++; return; }
+    /* A short stagger keeps the browser from treating the burst as one
+       blocked popup, without holding the page while files arrive. */
+    const delay=started*250;
+    started++;
+    setTimeout(()=>fbDownload(entry),delay);
+  });
+  if(!started){ appToast('Nothing selected can be downloaded.','err'); return; }
+  let msg=`${started} download${started===1?'':'s'} started`;
+  if(skipped) msg+=`, ${skipped} skipped`;
+  appToast(msg,'ok');
+}
+function fbDeleteUrl(){
+  const srv=_srvDetailServer;
+  return srv
+    ? '/api/merge/server/'+encodeURIComponent(srv)+'/delete'
+    : '/api/system/delete';
+}
+async function fbDeleteMany(paths){
+  const url=fbDeleteUrl();
+  let failed=0, firstError='';
+  for(const path of paths){
+    try{
+      const r=await api(url,{method:'DELETE',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({path:path})});
+      if(!r) return {aborted:true,failed:failed,firstError:firstError};
+      let d={};
+      try{ d=await r.json(); }catch(err){}
+      if(!r.ok){
+        failed++;
+        if(!firstError) firstError=d.detail||d.error||'Delete failed';
+        continue;
+      }
+      if(_fbClip&&_fbClip.path===path) _fbClip=null;
+    }catch(e){
+      failed++;
+      if(!firstError) firstError='Network error';
+    }
+  }
+  return {failed:failed,firstError:firstError};
+}
+async function fbSelDelete(){
+  const entries=fbSelEntries();
+  const targets=entries.filter(fbCanDelete);
+  if(!targets.length){ appToast('Nothing selected can be deleted.','err'); return; }
+  const paths=targets.map(entry=>entry.path);
+  const listing=paths.slice(0,6).join('\n')+(paths.length>6?`\nand ${paths.length-6} more`:'');
+  const title=targets.length===1?'Delete 1 item?':`Delete ${targets.length} items?`;
+  const msg=listing+'\n\nEverything inside a deleted folder is removed too. This cannot be undone.';
+  if(!(await uiConfirm(title,msg))) return;
+  const srv=_srvDetailServer;
+  const result=await fbDeleteMany(paths);
+  if(result.aborted||_srvDetailServer!==srv) return;
+  fbSelReset();
+  /* One refresh at the end, after every path has been tried, so the list
+     cannot disagree with the selection and stale rows cannot stay checked. */
+  browseDir(_fbPath);
+  if(result.failed){
+    const note=result.firstError?` ${result.firstError}`:'';
+    appToast(`${result.failed} of ${targets.length} could not be deleted.${note}`,'err');
+  }else{
+    appToast(targets.length===1?'Deleted':`Deleted ${targets.length} items`,'ok');
+  }
+}
+function fbShowSelProps(){
+  const entries=fbSelEntries();
+  if(!entries.length) return;
+  const overlay=fbEnsureProps();
+  const body=$('fb-props-body');
+  const sub=$('fb-props-sub');
+  const wasOpen=overlay.classList.contains('open');
+  if(!wasOpen) _fbPropsReturn=document.activeElement;
+  _fbPropsTarget=null;
+  const folders=entries.filter(entry=>entry.is_dir).length;
+  const files=entries.length-folders;
+  const total=entries.reduce((sum,entry)=>sum+(entry.is_dir?0:entry.size||0),0);
+  if(sub){ sub.textContent=_fbPath||'/'; sub.hidden=!sub.textContent; }
+  body.innerHTML=`<div class="fb-props-table">
+    <div class="srvd-section-title">Selection</div>
+    ${fbPropsRow('Items',`${entries.length} selected`)}
+    ${fbPropsRow('Files',files)}
+    ${fbPropsRow('Folders',folders)}
+    ${fbPropsRow('Total size',files?fmtBytes(total):'-')}
+    ${fbPropsRow('Folder',_fbPath||'/',{mono:true})}
+  </div>`+
+    '<div class="fb-props-note">Actions apply to every selected item in this folder.</div>';
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden','false');
+  setTimeout(()=>{ const btn=$('fb-props-close'); if(btn) btn.focus(); },0);
+}
 function fbEnsureMenu(){
   if(_fbMenu&&document.body.contains(_fbMenu)) return _fbMenu;
   _fbMenu=document.createElement('div');
@@ -1983,6 +2452,7 @@ function fbOpenMenu(x,y,target,row){
   const canManage=target?(fbCanManage()&&!target.is_link):true;
   let html='';
   if(target){
+    html+=fbMenuBtn('select','Select','ic-check');
     if(isDir) html+=fbMenuBtn('open','Open','ic-folder');
     if(isDir) html+=fbMenuBtn('mkdir','New folder inside','ic-plus',!canManage);
     html+=fbMenuBtn('copy','Copy','ic-copy',!canManage);
@@ -2003,15 +2473,47 @@ function fbOpenMenu(x,y,target,row){
   menu.innerHTML=html;
   _fbMenuTarget=target; _fbMenuRow=row||null;
   _fbMenuReturn=document.activeElement;
+  if(row) row.classList.add('fb-row-menu');
+  fbPlaceMenu(menu,x,y);
+}
+function fbPlaceMenu(menu,x,y){
   menu.hidden=false;
   menu.scrollTop=0;
   menu.style.left='0px'; menu.style.top='0px';
   const rect=menu.getBoundingClientRect();
   menu.style.left=Math.max(8,Math.min(x,window.innerWidth-rect.width-8))+'px';
   menu.style.top=Math.max(8,Math.min(y,window.innerHeight-rect.height-8))+'px';
-  if(row) row.classList.add('fb-row-menu');
   const first=menu.querySelector('.fb-menu-item:not([disabled])');
   if(first) first.focus();
+}
+/* A selection gets its own menu. Items that only make sense for one path are
+   either omitted (open, rename, paste, new folder) or disabled with a label
+   that says why, because the clipboard still holds a single target. */
+function fbOpenSelMenu(x,y){
+  if(window.SrvDetail) SrvDetail.closeMenu(false);
+  const menu=fbEnsureMenu();
+  const entries=fbSelEntries();
+  const count=entries.length;
+  const multi=count>1;
+  const single=multi?null:entries[0];
+  const anyDownload=entries.some(fbCanDownload);
+  const anyDelete=entries.some(fbCanDelete);
+  let html=`<div class="fb-menu-head">${count} selected</div>`;
+  html+=fbMenuBtn('bulk-download',multi?`Download ${count} items`:'Download','ic-download',!anyDownload);
+  html+=fbMenuBtn('copy',multi?'Copy (one item only)':'Copy','ic-copy',
+    multi||!single||!fbCanManage()||!!(single&&single.is_link));
+  html+=fbMenuBtn('cut',multi?'Cut (one item only)':'Cut','ic-scissors',
+    multi||!single||!fbCanCut(single));
+  html+='<div class="fb-menu-sep"></div>';
+  html+=fbMenuBtn('bulk-delete',multi?`Delete ${count} items`:'Delete','ic-trash-2',!anyDelete,true);
+  html+=fbMenuBtn('bulk-props','Properties','ic-info');
+  html+='<div class="fb-menu-sep"></div>';
+  html+=fbMenuBtn('refresh','Refresh','ic-refresh-cw');
+  html+=fbMenuBtn('exit-select','Exit select','ic-x');
+  menu.innerHTML=html;
+  _fbMenuTarget=single; _fbMenuRow=null;
+  _fbMenuReturn=document.activeElement;
+  fbPlaceMenu(menu,x,y);
 }
 function fbCloseMenu(restore){
   const back=_fbMenuReturn;
@@ -2029,20 +2531,18 @@ function fbOnContextMenu(ev){
   if(!overlay||!overlay.classList.contains('open')) return;
   const body=$('srv-detail-body');
   if(!body||!body.contains(ev.target)) return;
+  /* A right-click inside the search box belongs to the box, not the folder. */
+  if(ev.target.closest('input,textarea')) return;
   ev.preventDefault();
   ev.stopPropagation();
+  if(_fbSel.size){ fbOpenSelMenu(ev.clientX,ev.clientY); return; }
   if(ev.target.closest('.fb-row[data-nav]')){ fbCloseMenu(); return; }
   const row=ev.target.closest('.fb-row[data-path]');
-  const target=row?{
-    path:row.dataset.path, name:row.dataset.name,
-    is_dir:row.dataset.dir==='1',
-    is_link:row.dataset.link==='1',
-    deletable:row.dataset.deletable==='1',
-    downloadable:row.dataset.downloadable==='1'
-  }:null;
+  const target=row?fbRowEntry(row):null;
   fbOpenMenu(ev.clientX,ev.clientY,target,row);
 }
 document.addEventListener('contextmenu',fbOnContextMenu);
+document.addEventListener('click',fbRowClick,true);
 document.addEventListener('click',e=>{
   if(_fbMenu&&!_fbMenu.hidden&&!e.target.closest('#fb-menu')) fbCloseMenu();
 });
@@ -2069,6 +2569,11 @@ document.addEventListener('scroll',()=>{
   if(_fbMenu&&!_fbMenu.hidden) fbCloseMenu();
 },true);
 function fbRunAction(action,target){
+  if(action==='select'&&target) return fbSelEnter(target);
+  if(action==='bulk-download') return fbSelDownload();
+  if(action==='bulk-delete') return fbSelDelete();
+  if(action==='bulk-props') return fbShowSelProps();
+  if(action==='exit-select') return fbSelExit();
   if(action==='open'&&target) return browseDir(target.path);
   if(action==='refresh') return browseDir(_fbPath);
   if(action==='upload') return pickUploadFile();
@@ -2169,9 +2674,7 @@ async function fbDelete(target){
     'This cannot be undone.';
   if(!(await uiConfirm('Delete '+what+'?',msg))) return;
   const srv=_srvDetailServer;
-  const url=srv
-    ? '/api/merge/server/'+encodeURIComponent(srv)+'/delete'
-    : '/api/system/delete';
+  const url=fbDeleteUrl();
   try{
     const r=await api(url,{method:'DELETE',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({path:target.path})});
@@ -2300,6 +2803,9 @@ async function fbShowProps(target){
 }
 async function browseDir(path){
   const srv=_srvDetailServer;
+  /* A different folder, a refresh and a server switch all land here, so this
+     is the one place search and selection are dropped. */
+  _fbQuery=''; fbSelReset();
   _fbPath=path; const b=(window.SrvDetail&&SrvDetail.content())?SrvDetail.content():$('srv-detail-body'); b.innerHTML='<div class="empty-state">Loading folder…</div>';
   const fileUrl=srv
     ? '/api/merge/server/'+encodeURIComponent(srv)+'/files?path='+encodeURIComponent(path)
@@ -2322,14 +2828,21 @@ async function browseDir(path){
       const format=fileFormat(e);
       const cut=_fbClip&&_fbClip.server===fbServerKey()&&_fbClip.mode==='cut'&&_fbClip.path===e.path;
       return `<div class="fb-row${cut?' fb-cut':''}" data-path="${escAttr(e.path)}" data-name="${escAttr(e.name)}" `+
-        `data-dir="${e.is_dir?'1':'0'}" data-link="${e.is_link?'1':'0'}" `+
-        `data-deletable="${e.deletable?'1':'0'}" data-downloadable="${e.downloadable?'1':'0'}">${name}`+
+        `data-dir="${e.is_dir?'1':'0'}" data-link="${e.is_link?'1':'0'}" data-size="${Number(e.size)||0}" `+
+        `data-deletable="${e.deletable?'1':'0'}" data-downloadable="${e.downloadable?'1':'0'}">`+
+        `<span class="fb-check" aria-hidden="true"><svg class="ic"><use href="#ic-check"/></svg></span>${name}`+
         `<span class="fb-size">${esc(e.size_h||'-')}</span>`+
         `<span class="fb-format${e.is_dir?' dir':''}">${esc(format)}</span></div>`;
     }).join('');
     b.innerHTML=`<div class="fb-crumbs">${esc(d.path)}</div>`+
+      fbSearchHtml()+
       `<div class="fb-hint">Right-click a file or folder for more actions.</div>`+
-      fbClipBar()+up+(rows||'<div class="empty-state">Empty folder.</div>');
+      fbClipBar()+fbSelBarHtml()+
+      `<div class="fb-list" id="fb-list">`+
+      up+(rows||'<div class="empty-state">Empty folder.</div>')+
+      `<div class="empty-state fb-search-empty" id="fb-search-empty" hidden></div></div>`;
+    fbApplyFilter();
+    fbSyncSelection();
   }catch(e){ b.innerHTML=`<div class="empty-state">Failed: ${esc(String(e))}</div>`; }
 }
 function pickUploadFile(){
@@ -5135,10 +5648,15 @@ function termSetSize(width,height,save,resizing){
   termView.height=Math.min(100,Math.max(30,parseInt(height,10)||100));
   termApplyView(save,resizing);
 }
+function termIsMobile(){
+  return document.body.classList.contains('mgmt-mobile') ||
+    !!(window.matchMedia && window.matchMedia('(max-width:720px)').matches);
+}
 function termDisplayBox(tab){
   const host=tab&&tab.els&&tab.els.host;
   const box=tab&&tab.els&&tab.els.screenBox;
   if(!host||!box) return null;
+  if(termIsMobile()) return {width:host.clientWidth, height:host.clientHeight};
   const W=host.clientWidth, H=host.clientHeight;
   if(W<2||H<2) return null;
   let baseW=W, baseH=H;
@@ -5157,6 +5675,16 @@ function termDisplayBox(tab){
 function termApplyDisplayBox(tab){
   if(!tab||!tab.els||!tab.els.screenBox) return;
   const box=tab.els.screenBox;
+  if(termIsMobile()){
+    /* Touch needs a 1:1 grid. Pixel sizing plus the stretch transform moves
+       the glyphs away from the element the finger is on, and the viewport
+       stops being scrollable. Let the fit addon own the grid here. */
+    box.style.width='100%'; box.style.height='100%';
+    box.style.transform='none';
+    box._w=box._h=box._sx=box._sy=box._tx=box._ty=null;
+    if(tab.term){ tab.term._stretchX=1; tab.term._stretchY=1; }
+    return;
+  }
   const size=termDisplayBox(tab);
   if(!size) return;
   if(box._w!==size.width||box._h!==size.height){
@@ -5167,6 +5695,11 @@ function termApplyDisplayBox(tab){
 }
 function termFillDisplayBox(tab){
   if(!tab||!tab.term||!tab.els||!tab.els.screenBox) return;
+  if(termIsMobile()){
+    tab.els.screenBox.style.transform='none';
+    tab.term._stretchX=1; tab.term._stretchY=1;
+    return;
+  }
   const host=tab.els.host, box=tab.els.screenBox, term=tab.term;
   const dims=term._core&&term._core._renderService&&term._core._renderService.dimensions;
   if(!dims) return;
@@ -5198,19 +5731,22 @@ function termSetRatio(ratio){
   termApplyView(true,false);
 }
 function termApplyLayout(){
-  if(termView.layout!=='single'){
+  /* A phone has one usable column. A split saved on a desktop must not shrink
+     the shell into two half-width grids when the same account opens on mobile. */
+  const layout=termIsMobile()?'single':termView.layout;
+  if(layout!=='single'){
     termTabs.forEach(tab=>{ if(!tab.built) termBuildPanel(tab); });
     termTabs.forEach(tab=>{ if(!tab.ws) termEnsureConnected(tab); });
   }
   const stack=$('term-stack');
   if(stack){
-    stack.classList.toggle('term-split',termView.layout!=='single');
-    stack.classList.toggle('term-split-h',termView.layout==='horizontal');
-    stack.classList.toggle('term-split-v',termView.layout==='vertical');
+    stack.classList.toggle('term-split',layout!=='single');
+    stack.classList.toggle('term-split-h',layout==='horizontal');
+    stack.classList.toggle('term-split-v',layout==='vertical');
   }
   termTabs.forEach(tab=>{
     if(!tab.els) return;
-    tab.els.wrap.style.display=(termView.layout!=='single'||tab.sid===activeSid)?'flex':'none';
+    tab.els.wrap.style.display=(layout!=='single'||tab.sid===activeSid)?'flex':'none';
   });
   setTimeout(()=>{ termRefreshDisplay(); termTabs.forEach(tab=>{ if(tab.els&&tab.els.wrap.style.display!=='none') termFitWhenReady(tab,40,false); }); },30);
 }
@@ -5339,8 +5875,8 @@ function loadScript(src){ return new Promise((res,rej)=>{ const el=document.crea
 function ensureTermLib(){
   if(window.Terminal&&window.FitAddon) return Promise.resolve();
   if(termLibLoading) return termLibLoading;
-  if(!$('xterm-css')){ const link=document.createElement('link'); link.id='xterm-css'; link.rel='stylesheet'; link.href=BASE+'/assets/xterm/xterm.css'; document.head.appendChild(link); }
-  termLibLoading=loadScript(BASE+'/assets/xterm/xterm.js').then(()=>loadScript(BASE+'/assets/xterm/addon-fit.js'));
+  if(!$('xterm-css')){ const link=document.createElement('link'); link.id='xterm-css'; link.rel='stylesheet'; link.href=BASE+'/static/xterm.css'; document.head.appendChild(link); }
+  termLibLoading=loadScript(BASE+'/static/xterm.js').then(()=>loadScript(BASE+'/static/addon-fit.js'));
   return termLibLoading;
 }
 function genSid(){ const a=new Uint8Array(8); (window.crypto||window.msCrypto).getRandomValues(a); return Array.from(a,b=>b.toString(16).padStart(2,'0')).join(''); }
@@ -5471,6 +6007,10 @@ function termPatchMouseMapping(term){
 }
 function termFit(tab){ if(!tab||!tab.term||!tab.fit||!tab.els) return false; const host=tab.els.host;
   if(!host||host.clientWidth<2||host.clientHeight<2) return false;
+  /* While the soft keyboard overlays the page the layout must not be refit:
+     fewer rows would cram the screen and jump the cursor. The host is shifted
+     up instead, and the next fit happens when the keyboard closes. */
+  if(termIsMobile()&&document.body.classList.contains('term-kb-open')) return true;
   termApplyDisplayBox(tab);
   try{ tab.fit.fit(); }catch(e){}
   termFillDisplayBox(tab);
@@ -5558,10 +6098,72 @@ document.addEventListener('keydown',(e)=>{
   if(changed){ document.body.classList.remove('term-fs-open'); setTimeout(termFitActive,60); return; }
   if(termView.expanded) termSetExpanded(false);
 });
+/* ---- Touch key bar ----
+   A phone keyboard has no Esc, Tab or arrows, so every pane carries its own
+   row of keys. The bytes are the ones xterm emits, sent through termSendData
+   so Ctrl and Alt act as sticky modifiers for the next character. */
+const TERM_MOBILE_KEYS={esc:'\x1b',tab:'\t',left:'\x1b[D',down:'\x1b[B',up:'\x1b[A',right:'\x1b[C',home:'\x1b[H',end:'\x1b[F',pgup:'\x1b[5~',pgdn:'\x1b[6~'};
+function termSyncMobileMods(tab){
+  if(!tab||!tab.els||!tab.els.wrap) return;
+  const ctrl=tab.els.wrap.querySelector('[data-tkey="ctrl"]');
+  const alt=tab.els.wrap.querySelector('[data-tkey="alt"]');
+  if(ctrl){ ctrl.classList.toggle('active',!!tab._ctrl); ctrl.setAttribute('aria-pressed',tab._ctrl?'true':'false'); }
+  if(alt){ alt.classList.toggle('active',!!tab._alt); alt.setAttribute('aria-pressed',tab._alt?'true':'false'); }
+}
+function termSendData(tab,data){
+  if(!data) return;
+  let out=data;
+  /* The modifiers apply to the next single character only. Escape sequences
+     (arrows, Home, End, page keys) and a paste are already complete input, so
+     they pass through untouched. */
+  if(tab&&data.length===1){
+    if(tab._ctrl&&/[a-z]/i.test(data)){
+      out=String.fromCharCode(data.toUpperCase().charCodeAt(0)-64);
+      tab._ctrl=false;
+      termSyncMobileMods(tab);
+    } else if(tab._alt){
+      out='\x1b'+data;
+      tab._alt=false;
+      termSyncMobileMods(tab);
+    }
+  }
+  if(tab&&tab.ws&&tab.ws.readyState===WebSocket.OPEN) tab.ws.send(new TextEncoder().encode(out));
+}
+function termPasteText(tab){
+  const term=tab&&tab.term;
+  if(!navigator.clipboard||!navigator.clipboard.readText){ appToast('Paste is not available in this browser','err'); return; }
+  navigator.clipboard.readText().then(text=>{
+    if(!text) return;
+    if(term&&term.paste) term.paste(text); else termSendData(tab,text);
+    if(term) try{ term.focus(); }catch(e){}
+  },()=>appToast('Could not read the clipboard','err'));
+}
+function termMobileKey(tab,key){
+  if(!tab) return;
+  if(key==='ctrl'){
+    tab._ctrl=!tab._ctrl; termSyncMobileMods(tab);
+    if(tab.term) try{ tab.term.focus(); }catch(e){}
+    return;
+  }
+  if(key==='alt'){
+    tab._alt=!tab._alt; termSyncMobileMods(tab);
+    if(tab.term) try{ tab.term.focus(); }catch(e){}
+    return;
+  }
+  if(key==='copy'){ termCopySelection(tab); return; }
+  if(key==='paste'){ termPasteText(tab); return; }
+  const seq=TERM_MOBILE_KEYS[key];
+  if(!seq) return;
+  termSendData(tab,seq);
+  if(tab.term) try{ tab.term.focus(); }catch(e){}
+}
 function termBuildPanel(tab){
   const stack=$('term-stack'); const wrap=document.createElement('div'); wrap.className='term-wrap'+(tab.server?' term-remote':''); wrap.dataset.sid=tab.sid; wrap.style.display='none';
+  const canPaste=!!(navigator.clipboard&&navigator.clipboard.readText);
   const perms=window.MGMT_PERMS||{}; const termTitle=tab.server?'Linked server: '+tab.name:(perms.terminal==='limited'?'Restricted terminal: your own system account':'Root terminal: live interactive shell');
   wrap.innerHTML='<div class="term-bar">'+
+    '<button class="term-menu-btn" type="button" aria-label="Terminal menu" aria-expanded="false" title="Terminal menu"><svg class="ic" aria-hidden="true"><use href="#ic-menu"/></svg></button>'+
+    '<div class="term-menu">'+
     '<div class="term-tools">'+
       '<button class="term-tool t-zoom-out" type="button" title="Zoom out terminal" aria-label="Zoom out terminal">−</button>'+
       '<button class="term-tool t-zoom-label" type="button" title="Reset terminal zoom">100%</button>'+
@@ -5570,12 +6172,14 @@ function termBuildPanel(tab){
       '<button class="term-tool t-view" type="button" title="Terminal size and layout" aria-expanded="false"><svg class="ic"><use href="#ic-sliders-horizontal"/></svg><span>Display</span></button>'+
       '<button class="term-tool t-select" type="button" aria-pressed="false" title="Select text with the mouse instead of sending mouse events to apps like PI or opencode"><svg class="ic"><use href="#ic-square"/></svg><span>Select</span></button>'+
     '</div>'+
-    '<span class="term-title">'+esc(termTitle)+'</span><span class="term-status">connecting…</span>'+
     (tab.server?'':'<label class="term-stay" title="Keep this session running even after you close the site"><input type="checkbox"'+(tab.persist?' checked':'')+'><span>Stay on</span></label>')+
     '<button class="term-clear t-copy" type="button" title="Copy the selected terminal text"><svg class="ic"><use href="#ic-copy"/></svg><span>Copy</span></button>'+
     '<button class="term-clear t-clear">Clear</button><button class="term-clear t-recon">Reconnect</button>'+
     '<button class="term-clear t-full" type="button" aria-pressed="false" title="Fullscreen terminal"><svg class="ic"><use href="#ic-maximize-2"/></svg><span>Fullscreen</span></button>'+
-    '<button class="term-clear term-close t-close">Close</button></div>'+
+    '<button class="term-clear term-close t-close">Close</button>'+
+    '</div>'+
+    '<span class="term-title">'+esc(termTitle)+'</span><span class="term-status">connecting…</span>'+
+    '</div>'+
     '<div class="term-view-panel" hidden>'+
       '<label class="tvp-field">Width <input class="t-width" type="range" min="30" max="100" step="1"><span class="tvp-val t-width-val"></span></label>'+
       '<label class="tvp-field">Height <input class="t-height" type="range" min="30" max="100" step="1"><span class="tvp-val t-height-val"></span></label>'+
@@ -5587,6 +6191,23 @@ function termBuildPanel(tab){
       '</span></div>'+
       '<button class="term-tool t-view-reset" type="button" title="Reset terminal size and layout">Reset</button>'+
       '<button class="term-tool t-view-close" type="button" title="Close display settings" aria-label="Close display settings">×</button>'+
+    '</div>'+
+    '<div class="term-keys" role="toolbar" aria-label="Terminal keys">'+
+      '<button class="tkey" type="button" data-tkey="esc">Esc</button>'+
+      '<button class="tkey" type="button" data-tkey="tab">Tab</button>'+
+      '<button class="tkey tkey-mod" type="button" data-tkey="ctrl" aria-pressed="false" title="Control modifier for the next key">Ctrl</button>'+
+      '<button class="tkey tkey-mod" type="button" data-tkey="alt" aria-pressed="false" title="Alt modifier for the next key">Alt</button>'+
+      '<button class="tkey tkey-arrow" type="button" data-tkey="left" aria-label="Left arrow">Left</button>'+
+      '<button class="tkey tkey-arrow" type="button" data-tkey="down" aria-label="Down arrow">Down</button>'+
+      '<button class="tkey tkey-arrow" type="button" data-tkey="up" aria-label="Up arrow">Up</button>'+
+      '<button class="tkey tkey-arrow" type="button" data-tkey="right" aria-label="Right arrow">Right</button>'+
+      '<button class="tkey" type="button" data-tkey="home">Home</button>'+
+      '<button class="tkey" type="button" data-tkey="end">End</button>'+
+      '<button class="tkey" type="button" data-tkey="pgup">PgUp</button>'+
+      '<button class="tkey" type="button" data-tkey="pgdn">PgDn</button>'+
+      '<span class="tkey-sep" aria-hidden="true"></span>'+
+      '<button class="tkey" type="button" data-tkey="copy">Copy</button>'+
+      '<button class="tkey" type="button" data-tkey="paste"'+(canPaste?'':' hidden')+'>Paste</button>'+
     '</div>'+
     '<div class="term-host"></div>';
   stack.appendChild(wrap);
@@ -5608,6 +6229,19 @@ function termBuildPanel(tab){
   wrap.querySelector('.t-full').onclick=()=>termToggleFullscreen(tab);
   wrap.querySelector('.t-close').onclick=()=>termCloseTab(tab.sid);
   const viewPanel=wrap.querySelector('.term-view-panel'), viewBtn=wrap.querySelector('.t-view');
+  const menuBtn=wrap.querySelector('.term-menu-btn'), termMenu=wrap.querySelector('.term-menu');
+  if(menuBtn&&termMenu){
+    menuBtn.onclick=(e)=>{
+      e.preventDefault(); e.stopPropagation();
+      const open=termMenu.classList.toggle('open');
+      menuBtn.setAttribute('aria-expanded',open?'true':'false');
+    };
+    termMenu.addEventListener('click',(e)=>{
+      if(!e.target.closest('button')) return;
+      termMenu.classList.remove('open');
+      menuBtn.setAttribute('aria-expanded','false');
+    });
+  }
   const setViewPanel=(open)=>{ viewPanel.hidden=!open; viewBtn.classList.toggle('active',!!open); viewBtn.setAttribute('aria-expanded',open?'true':'false'); setTimeout(termRefreshDisplay,0); };
   viewBtn.onclick=()=>{
     if(termView.expanded) termSetExpanded(false);
@@ -5627,6 +6261,19 @@ function termBuildPanel(tab){
   wrap.querySelector('.t-ratio').onchange=(e)=>termSetRatio(e.target.value);
   wrap.querySelectorAll('[data-term-layout]').forEach(b=>{ b.onclick=()=>termSetLayout(b.dataset.termLayout); });
   wrap.querySelector('.t-view-reset').onclick=()=>termResetView();
+  const keyBar=wrap.querySelector('.term-keys');
+  if(keyBar){
+    /* One delegated listener for the whole bar. data-tkey is the only thing
+       in the markup, so no escape sequence ever sits in an attribute. */
+    keyBar.addEventListener('click',(e)=>{
+      const btn=e.target&&e.target.closest?e.target.closest('[data-tkey]'):null;
+      if(!btn||!keyBar.contains(btn)) return;
+      e.preventDefault();
+      termMobileKey(tab,btn.dataset.tkey);
+    });
+    const pasteBtn=keyBar.querySelector('[data-tkey="paste"]');
+    if(pasteBtn&&!canPaste) pasteBtn.hidden=true;
+  }
   termSyncViewControls(tab);
   const isDark=document.documentElement.getAttribute('data-theme')==='dark';
   const termFont=Math.max(8,Math.round(13*(termView.zoom/100)));
@@ -5635,7 +6282,11 @@ function termBuildPanel(tab){
   const fit=new window.FitAddon.FitAddon(); term.loadAddon(fit); term.open(screenBox);
   termPatchMouseMapping(term);
   termWatchMouseProtocol(tab,term._core&&term._core.coreMouseService);
-  term.onData(d=>{ if(tab.ws&&tab.ws.readyState===WebSocket.OPEN) tab.ws.send(new TextEncoder().encode(d)); });
+  term.onData(d=>termSendData(tab,d));
+  /* On a phone the xterm textarea can be focused by its own tap handling, but
+     some webviews swallow the touch first, so focusing the terminal here is
+     what actually opens the soft keyboard. */
+  host.addEventListener('click',()=>{ if(tab.term) try{ tab.term.focus(); }catch(e){} });
   term.onResize(({rows,cols})=>{ if(tab._suppressResize) return; if(tab.ws&&tab.ws.readyState===WebSocket.OPEN) tab.ws.send(JSON.stringify({resize:[rows,cols]})); });
   term.onSelectionChange(()=>{
     const selected=term.hasSelection()?term.getSelection():'';
@@ -5869,6 +6520,77 @@ document.addEventListener('keydown',(e)=>{
 },true);
 window.addEventListener('resize',()=>{ if(CURRENT==='terminal'){ termRefreshDisplay(); termFitActive(); } });
 window.addEventListener('orientationchange',()=>{ if(CURRENT==='terminal') setTimeout(()=>{ termRefreshDisplay(); termFitActive(); },60); });
+/* iOS and Android behave differently with the soft keyboard. The page meta
+   asks Android to overlay it instead of resizing the layout; these values
+   then shift the terminal up by exactly the covered height, so the cursor and
+   last line sit above the keyboard instead of the rows being squeezed. The
+   key bar hides while the keyboard is open, because it is behind it anyway. */
+let _termVVWidth=window.visualViewport?Math.round(window.visualViewport.width):window.innerWidth;
+let _termVVBaseHeight=window.innerHeight;
+let _termKbOpen=false;
+function termViewportOverlap(){
+  const vv=window.visualViewport;
+  if(!vv) return 0;
+  /* The base height is the pre-keyboard layout height. Some browsers shrink
+     the layout, some overlay the keyboard and keep it; measuring against the
+     base handles both without resizing the terminal rows. */
+  return Math.max(0, Math.round(_termVVBaseHeight-(vv.height+(vv.offsetTop||0))));
+}
+function termSyncViewport(){
+  const vv=window.visualViewport;
+  if(vv){
+    const h=vv.height;
+    if(h>0) document.documentElement.style.setProperty('--term-vvh',Math.round(h)+'px');
+  }
+  if(!termIsMobile()){
+    _termKbOpen=false;
+    document.body.classList.remove('term-kb-open');
+    document.body.style.setProperty('--term-kb','0px');
+    _termVVBaseHeight=window.innerHeight;
+    return;
+  }
+  const overlap=termViewportOverlap();
+  const open=overlap>80;
+  if(!open) _termVVBaseHeight=Math.max(window.innerHeight, document.documentElement.clientHeight||0);
+  /* The variable lives on body, where the mobile rule defines it, so this
+     inline value wins over that rule. Setting it on html was shadowed. */
+  document.body.style.setProperty('--term-kb',(open?overlap:0)+'px');
+  const width=vv?Math.round(vv.width):window.innerWidth;
+  if(open!==_termKbOpen){
+    _termKbOpen=open;
+    document.body.classList.toggle('term-kb-open',open);
+    if(open){
+      const tab=termGetTab(activeSid);
+      if(tab&&tab.term){ try{ tab.term.scrollToBottom(); }catch(e){} }
+    }else{
+      termFitSoon();
+    }
+  }
+  if(width!==_termVVWidth){
+    _termVVWidth=width;
+    termFitSoon();
+  }
+}
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',termSyncViewport);
+}
+window.addEventListener('resize',termSyncViewport);
+termSyncViewport();
+/* One close handler for every terminal menu: a click elsewhere, or Escape,
+   returns the bar to its compact state. */
+function termCloseMenus(){
+  document.querySelectorAll('.term-menu.open').forEach((menu)=>{
+    menu.classList.remove('open');
+    const bar=menu.parentElement;
+    const btn=bar&&bar.querySelector('.term-menu-btn');
+    if(btn) btn.setAttribute('aria-expanded','false');
+  });
+}
+document.addEventListener('click',(e)=>{
+  if(e.target.closest&&(e.target.closest('.term-menu')||e.target.closest('.term-menu-btn'))) return;
+  termCloseMenus();
+});
+document.addEventListener('keydown',(e)=>{ if(e.key==='Escape') termCloseMenus(); });
 
 /* ================= boot ================= */
 /* ================= TELEGRAM BOT =================
