@@ -6,6 +6,7 @@ import uuid
 import secrets
 import string
 import hashlib
+import hmac
 import asyncio
 import functools
 import threading
@@ -144,6 +145,12 @@ async def run_net(fn, *args, **kwargs):
 def _hash_pw(password: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), b"botcontrol", 260000).hex()
 
+# Never equal to a real digest. Compared against when the username has no row,
+# so a miss still pays for one KDF evaluation. Without this the admin name took
+# twice as long as a name that does not exist, which tells a caller which
+# usernames are real.
+_ABSENT_ADMIN_HASH = "!" * 64
+
 def ensure_admin_table():
     conn = get_connection()
     cur = conn.cursor()
@@ -175,7 +182,15 @@ def verify_admin(username: str, password: str) -> bool:
     row = cur.fetchone()
     cur.close()
     release_connection(conn)
-    return row is not None and row[0] == _hash_pw(password)
+    # Hash before the row check: an unknown name must cost the same as a real
+    # one, or response time enumerates admin usernames.
+    candidate = _hash_pw(password)
+    if row is None:
+        hmac.compare_digest(candidate, _ABSENT_ADMIN_HASH)
+        return False
+    # Compare in constant time. The stored value is a hex digest the caller
+    # never sees, but there is no reason to leak its prefix through timing.
+    return hmac.compare_digest(row[0], candidate)
 
 def update_admin_credentials(new_username: str, new_password: str) -> bool:
     conn = get_connection()
@@ -615,7 +630,8 @@ def get_web_sessions(limit: int = 100):
     return {"sessions": rows, "active": active, "total": total}
 
 def log_web_login(ip: str, username: str, success: bool, user_agent: str,
-                  details: str = "", fp_hash: str = "", fingerprint: str = ""):
+                  details: str = "", fp_hash: str = "", fingerprint: str = "",
+                  count: bool = True):
     """Record one login attempt, and count it against the address and device.
 
     The attempted password is deliberately not a parameter. People mistype, so
@@ -623,6 +639,11 @@ def log_web_login(ip: str, username: str, success: bool, user_agent: str,
     character off, in plain text, readable by anyone with the Logs grant. What
     an attacker typed is not worth keeping a password store for, so it is
     written empty and the reader below does not select it.
+
+    count=False records the attempt without touching the block counters. A
+    caller that is already blocked is logged, but retrying does not push the
+    release time out again, which used to keep a shared address locked out for
+    as long as the attacker kept knocking.
     """
     conn = get_connection()
     cur = conn.cursor()
@@ -633,7 +654,7 @@ def log_web_login(ip: str, username: str, success: bool, user_agent: str,
         (ip, username, success, user_agent, details,
          fp_hash or None, fingerprint or None)
     )
-    if not success:
+    if count and not success:
         cur.execute("""
             INSERT INTO web_login_block (ip, fail_count, first_fail, last_fail)
             VALUES (%s, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)

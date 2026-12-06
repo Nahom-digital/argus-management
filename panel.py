@@ -262,7 +262,10 @@ def _create_session_token(username: str = "admin", sid: str = None) -> str:
                           "username": username, "sid": sid,
                           "ae": _auth_epoch(), "ue": _user_epoch(username)}).encode()
     sig = hmac.new(_JWT_SECRET.encode(), payload, hashlib.sha256).hexdigest()
-    return base64.urlsafe_b64encode(payload).decode() + "." + sig
+    # Strip the base64 padding. The cookie value then contains no "=", so
+    # Starlette does not wrap it in quotes and every client reads back the same
+    # string. _get_token_data puts the padding back, so old tokens still work.
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=") + "." + sig
 
 def _get_token_data(token: str):
     try:
@@ -358,7 +361,10 @@ def _client_ip(request: Request) -> str:
     because getting this wrong is no longer cosmetic: with login blocking wired
     up, a deployment whose proxy sends nothing else would file every visitor
     under 127.0.0.1 and let one stranger's five failures lock everybody out.
-    Only the leftmost entry is taken.
+    The rightmost entry is taken, not the leftmost: a proxy appends the address
+    it saw to the end of the list, while a caller can prepend whatever it likes
+    to the front. Reading the first entry lets a stranger pick their own block
+    bucket and get unlimited password attempts.
     """
     hop = _hop_ip(request)
     if _is_cloudflare_ip(hop):
@@ -366,9 +372,11 @@ def _client_ip(request: Request) -> str:
         if cf:
             return cf
     if _is_local_ip(hop):
-        first = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if first:
-            return first
+        seen = [p.strip() for p in
+                request.headers.get("x-forwarded-for", "").split(",")]
+        seen = [p for p in seen if p]
+        if seen:
+            return seen[-1]
     return hop
 
 def _client_ip_ws(websocket: WebSocket) -> str:
@@ -2235,7 +2243,6 @@ _LOGIN_HTML = r"""<!DOCTYPE html><html lang="en"><head>
 
   <div class="view" id="recover-view" hidden>
     <div class="viewhead">Recover account</div>
-    <p class="note">Enter one of the single-use codes from your <code>.recovery</code> file. Each code works once.</p>
     <form id="rf">
       <div class="fg"><label class="fl" for="ru">Username</label><input class="fi" id="ru" type="text" autocomplete="username" spellcheck="false"></div>
       <div class="fg"><label class="fl" for="rc">Recovery code</label>
@@ -2424,7 +2431,12 @@ async def lifespan(app: FastAPI):
     # so a connection still checked out by a request is not yanked away.
     DB.close_net_pool()
 
-app = FastAPI(title="Management", lifespan=lifespan)
+# The interactive docs and the OpenAPI schema describe every route and every
+# request shape, including admin-only ones, and FastAPI serves them without any
+# auth check. Nothing in this panel uses them, so they are switched off rather
+# than left as a map for an unauthenticated caller.
+app = FastAPI(title="Management", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
 # Added first => innermost, so it sees the path after the prefix is stripped and
 # only requests the ingress gate already let through.
 app.add_middleware(_AccessLog)
@@ -2521,7 +2533,13 @@ async def do_login(request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    username = (body.get("username") or "").strip()
+    # A JSON list or string would raise out of .get() and turn into a 500 before
+    # the attempt counter ran, giving a caller a way to probe without ever
+    # being logged or rate limited. Treat it as an empty attempt instead.
+    if not isinstance(body, dict):
+        body = {}
+    username = (body.get("username") or "").strip() if isinstance(
+        body.get("username"), str) else ""
     password = body.get("password") or ""
 
     # A blocked address or device gets the same answer as a wrong password.
@@ -2534,7 +2552,7 @@ async def do_login(request: Request):
     if not allowed:
         await DB.run(DB.log_web_login, ip, username, False, ua,
                      f"refused, already blocked until {blocked_until}",
-                     fp_hash, device)
+                     fp_hash, device, False)
         write_log("WARN", "AUTH", "Login attempt from a blocked source",
                   actor=username or "?", ip=ip,
                   detail=f"{device}; {'private' if private else 'public'} address; "
@@ -2592,8 +2610,23 @@ def _end_session(sid, reason="logout"):
 
 @app.get("/logout")
 async def logout(request: Request):
+    # A cross-site link can navigate here with the cookie attached, so a
+    # request that names another origin is ignored and the session left alone:
+    # someone else's page does not get to sign this user out.
+    origin = request.headers.get("origin") or request.headers.get("referer")
+    if origin:
+        from urllib.parse import urlsplit
+        host = (request.headers.get("host") or request.url.netloc).lower()
+        try:
+            seen = urlsplit(origin).netloc.lower()
+        except ValueError:
+            seen = ""
+        if not seen or seen != host:
+            return RedirectResponse(url=f"{MGMT_BASE}/", status_code=302)
     if _authed(request):
-        data = _get_token_data(request)
+        # The token, not the request. Passing the Request made _get_token_data
+        # fail silently, so the session row was never marked logged out.
+        data = _get_token_data(request.cookies.get("session", ""))
         write_log("ACTION", "AUTH", "Logout", actor=_admin_name(request), ip=_client_ip(request))
         if data and data.get("sid"):
             await DB.run(_end_session, data["sid"], "logout")
@@ -3030,9 +3063,15 @@ async def api_recover(request: Request):
     ip = _client_ip(request)
     ua = request.headers.get("user-agent", "")
     body = await _json_body(request)
-    username = (body.get("username") or "").strip()
+    raw_user = body.get("username")
+    username = raw_user.strip() if isinstance(raw_user, str) else ""
     code = recovery.normalize_code(body.get("code") or "")
-    new = body.get("new_password") or ""
+    new = body.get("new_password")
+    # A list or number here would raise out of password_problem as a 500. This
+    # route is unauthenticated, so every field has to be type-checked before
+    # it reaches code that assumes a string.
+    if not isinstance(new, str):
+        new = ""
 
     if _recover_blocked(ip):
         write_log("WARN", "SECURITY", "Account recovery rate-limited",
@@ -3049,7 +3088,9 @@ async def api_recover(request: Request):
         try:
             recovery.ensure_table(conn)
             if not _admin_exists_conn(conn, username):
-                recovery.burn_time()        # same cost as a wrong code
+                # Same cost as a full lookup: CODE_COUNT KDF checks. Burning
+                # once made an unknown username faster than a real one.
+                recovery.burn_lookup_time()
                 return False, 0
             if not recovery.consume_code(conn, username, code, ip):
                 return False, 0
@@ -7748,11 +7789,13 @@ if __name__ == "__main__":
     # proxy_headers=False on purpose: see _hop_ip. Uvicorn would otherwise take
     # X-Forwarded-For as the socket peer, which is the visitor's address behind a
     # tunnel, and the ingress gate would refuse every forwarded request.
+    # server_header=False drops the "server: uvicorn" banner, so a caller
+    # learns nothing about the stack from the response headers.
     try:
         uvicorn.run(app, host=HOST, port=PORT, log_level="info",
-                    proxy_headers=False)
+                    proxy_headers=False, server_header=False)
     except (PermissionError, OSError) as e:
         logging.error(f"Bind {HOST}:{PORT} failed ({e}); falling back to :{FALLBACK_PORT}")
         SERVER_RUNTIME["port"] = FALLBACK_PORT
         uvicorn.run(app, host=HOST, port=FALLBACK_PORT, log_level="info",
-                    proxy_headers=False)
+                    proxy_headers=False, server_header=False)

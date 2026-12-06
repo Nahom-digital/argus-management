@@ -5,6 +5,24 @@
 /* ---------------- helpers ---------------- */
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function escAttr(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+/* A value interpolated into an inline on*="..." handler is read by two parsers:
+ * the HTML attribute parser decodes entities first, then the JS parser runs the
+ * result. escAttr is wrong for that: it turns a quote into &#39;, the HTML parser
+ * turns it back into ', and the JS parser treats it as the end of a string. That
+ * is how a request path in the access log could run script when clicked.
+ * jsStr escapes for the JS parser and leaves no raw double quote for the HTML
+ * parser, so both steps see only the characters of the original value. */
+function jsStr(s){
+  return String(s==null?'':s)
+    .replace(/&/g,'\\x26')
+    .replace(/\\/g,'\\\\')
+    .replace(/'/g,"\\'")
+    .replace(/"/g,'&quot;')
+    .replace(/</g,'\\x3c')
+    .replace(/>/g,'\\x3e')
+    .replace(/\r/g,'\\r')
+    .replace(/\n/g,'\\n');
+}
 function $(id){return document.getElementById(id);}
 /* CSS honours prefers-reduced-motion on its own; a scroll asked for in script
  * does not, so anything that scrolls has to ask. */
@@ -766,12 +784,12 @@ function renderServerRail(d){
     const down=String(s.status||'').toLowerCase()==='down';
     const actions=isAdmin
       ? `<span class="srv-chip-actions">
-          <button class="srv-chip-btn" title="Move up" onclick="event.stopPropagation();moveServerRail('${escAttr(s.id)}',-1)"${i===0?' disabled':''}>&uarr;</button>
-          <button class="srv-chip-btn" title="Move down" onclick="event.stopPropagation();moveServerRail('${escAttr(s.id)}',1)"${i===_srvList.length-1?' disabled':''}>&darr;</button>
-          <button class="srv-chip-btn terminal" title="Open a terminal on ${escAttr(s.name||s.host)}" onclick="event.stopPropagation();openRemoteTerminal('${escAttr(s.id)}')"><svg class="ic"><use href="#ic-monitor"/></svg></button>
+          <button class="srv-chip-btn" title="Move up" onclick="event.stopPropagation();moveServerRail('${jsStr(s.id)}',-1)"${i===0?' disabled':''}>&uarr;</button>
+          <button class="srv-chip-btn" title="Move down" onclick="event.stopPropagation();moveServerRail('${jsStr(s.id)}',1)"${i===_srvList.length-1?' disabled':''}>&darr;</button>
+          <button class="srv-chip-btn terminal" title="Open a terminal on ${escAttr(s.name||s.host)}" onclick="event.stopPropagation();openRemoteTerminal('${jsStr(s.id)}')"><svg class="ic"><use href="#ic-monitor"/></svg></button>
         </span>`:'';
     chips.push(`<div class="srv-chip-wrap${_srvActive===s.id?' active':''}${down?' down':''}">
-      <button class="srv-chip" onclick="selectServer('${escAttr(s.id)}')">
+      <button class="srv-chip" onclick="selectServer('${jsStr(s.id)}')">
         <span class="srv-chip-dot ${down?'down':'on'}"></span>
         <span class="srv-chip-copy"><span class="srv-chip-name">${esc(s.name||s.host)}</span>
           <span class="srv-chip-sub">${down?'Down':esc(s.remote_hostname||s.host)+(s.version_mismatch?' · version differs':'')}</span></span>
@@ -1196,7 +1214,7 @@ function _fanCard(f,i,d){
       <p class="fan-slider-note">${sliderNote}</p>
     </div>
     <div class="fan-actions">
-      <button type="button" class="db-action-btn fan-restart${(f.stalled&&f.mode!=='auto')?' is-loud':''}" ${busy?'disabled':''} onclick="fanRestart('${escAttr(f.id)}')"><svg class="ic"><use href="#${busy?'ic-refresh-cw':'ic-rotate-cw'}"/></svg>${busy?'Restarting…':'Restart fan'}</button>
+      <button type="button" class="db-action-btn fan-restart${(f.stalled&&f.mode!=='auto')?' is-loud':''}" ${busy?'disabled':''} onclick="fanRestart('${jsStr(f.id)}')"><svg class="ic"><use href="#${busy?'ic-refresh-cw':'ic-rotate-cw'}"/></svg>${busy?'Restarting…':'Restart fan'}</button>
       <span class="fan-err" data-fan-err="${escAttr(f.id)}" hidden></span>
     </div>`:'';
   const readOnly=(!can&&f.controllable===false&&d.driver&&d.driver.control_enabled!==false)
@@ -3139,7 +3157,7 @@ function renderLineDetail(){
   const rows=Object.keys(o).map(k=>{ let v=o[k];
     if(v===null||v===undefined||v==='') v='<span style="color:var(--gray-400)">n/a</span>'; else v=esc(String(v));
     return `<tr><td style="font-weight:700;white-space:nowrap;vertical-align:top;color:var(--gray-600);">${esc(k)}</td><td style="font-family:monospace;font-size:12px;word-break:break-all;">${v}</td></tr>`;}).join('');
-  b.innerHTML=`${ip?`<div style="margin-bottom:10px;"><button class="db-action-btn" onclick="openIpDetail('${escAttr(ip)}')"><svg class="ic"><use href="#ic-search"/></svg>See everything from ${esc(ip)}</button></div>`:''}
+  b.innerHTML=`${ip?`<div style="margin-bottom:10px;"><button class="db-action-btn" onclick="openIpDetail('${jsStr(ip)}')"><svg class="ic"><use href="#ic-search"/></svg>See everything from ${esc(ip)}</button></div>`:''}
     <table>${rows||'<tr><td>No fields.</td></tr>'}</table>`;
 }
 async function renderIpProfile(){
@@ -3150,7 +3168,7 @@ async function renderIpProfile(){
   if(d.error){ b.innerHTML=`<div class="empty-state">Error: ${esc(d.error)}</div>`; return; }
   _ipProfileData=d; const s=d.summary||{};
   const card=(label,val,color)=>`<div class="metric-card" style="min-width:120px;"><div class="metric-head"><span class="metric-title">${label}</span><span class="metric-now" style="${color?'color:'+color:''}">${val}</span></div></div>`;
-  const blocked=s.blocked?`<span style="background:color-mix(in srgb, var(--danger) 12%, transparent);color:var(--danger);padding:2px 9px;border-radius:4px;font-weight:700;">BLOCKED</span>`:`<button class="db-action-btn" onclick="blockIpFromProfile('${escAttr(ip)}')">Block this IP</button>`;
+  const blocked=s.blocked?`<span style="background:color-mix(in srgb, var(--danger) 12%, transparent);color:var(--danger);padding:2px 9px;border-radius:4px;font-weight:700;">BLOCKED</span>`:`<button class="db-action-btn" onclick="blockIpFromProfile('${jsStr(ip)}')">Block this IP</button>`;
   const users=(s.usernames||[]).filter(Boolean);
   const section=(title,inner)=>`<div style="margin-top:18px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;">${title}</div>${inner}</div>`;
   const none='<div style="color:var(--gray-400);font-size:12px;">None.</div>';
@@ -3185,7 +3203,7 @@ async function loadServerConfig(){
     const r=await api('/api/system/config'); if(r&&r.ok){ const d=await r.json();
       if($('cfg-host')) $('cfg-host').value=d.host; if($('cfg-port')) $('cfg-port').value=d.port;
       const chips=[d.default_host,d.public_host,'127.0.0.1'].filter(Boolean);
-      if($('host-chips')) $('host-chips').innerHTML=chips.map(c=>`<span class="host-chip" onclick="document.getElementById('cfg-host').value='${esc(c)}'">${esc(c)}</span>`).join('');
+      if($('host-chips')) $('host-chips').innerHTML=chips.map(c=>`<span class="host-chip" onclick="document.getElementById('cfg-host').value='${jsStr(c)}'">${esc(c)}</span>`).join('');
       const live=(d.running_host&&d.running_port)?`Currently serving on <strong>http://${esc(d.running_host)}:${d.running_port}</strong>.`:'';
       const pending=((d.host!==d.running_host||d.port!==d.running_port)&&d.running_host)?` <span class="cfg-warn">Saved ${esc(d.host)}:${d.port} applies after restart.</span>`:'';
       if($('cfg-running')) $('cfg-running').innerHTML=live+pending;
@@ -3274,11 +3292,11 @@ function renderLinkedServers(){
         <div class="merge-row-sub">${hostLine}</div>${versionWarn}${err}
       </div>
       <div class="merge-row-actions">
-        <button class="db-action-btn merge-arrow" title="Move up" onclick="moveLinkedServer('${escAttr(s.id)}',-1)"${i===0?' disabled':''}>&uarr;</button>
-        <button class="db-action-btn merge-arrow" title="Move down" onclick="moveLinkedServer('${escAttr(s.id)}',1)"${i===_linkedServers.length-1?' disabled':''}>&darr;</button>
-        <button class="db-action-btn" onclick="retryLinkedServer('${escAttr(s.id)}')"><svg class="ic"><use href="#ic-refresh-cw"/></svg>Retry</button>
-        <button class="db-action-btn" title="Replace the stored private key" onclick="replaceLinkedServerKey('${escAttr(s.id)}')"><svg class="ic"><use href="#ic-lock-keyhole"/></svg>Key</button>
-        <button class="db-action-btn merge-danger" onclick="removeLinkedServer('${escAttr(s.id)}')"><svg class="ic"><use href="#ic-trash-2"/></svg></button>
+        <button class="db-action-btn merge-arrow" title="Move up" onclick="moveLinkedServer('${jsStr(s.id)}',-1)"${i===0?' disabled':''}>&uarr;</button>
+        <button class="db-action-btn merge-arrow" title="Move down" onclick="moveLinkedServer('${jsStr(s.id)}',1)"${i===_linkedServers.length-1?' disabled':''}>&darr;</button>
+        <button class="db-action-btn" onclick="retryLinkedServer('${jsStr(s.id)}')"><svg class="ic"><use href="#ic-refresh-cw"/></svg>Retry</button>
+        <button class="db-action-btn" title="Replace the stored private key" onclick="replaceLinkedServerKey('${jsStr(s.id)}')"><svg class="ic"><use href="#ic-lock-keyhole"/></svg>Key</button>
+        <button class="db-action-btn merge-danger" onclick="removeLinkedServer('${jsStr(s.id)}')"><svg class="ic"><use href="#ic-trash-2"/></svg></button>
       </div>
     </div>`;
   }).join('');
@@ -3296,11 +3314,11 @@ async function loadMergeRequests(){
       const warning=mergeVersionWarningText(r);
       const versionWarn=warning?`<div class="merge-version-warn">${esc(warning)}</div>`:'';
       const action=pending
-        ? `<button class="save-btn merge-allow" onclick="decideMergeRequest('${escAttr(r.server_uid)}','allow')">Allow</button>
-           <button class="db-action-btn merge-danger" onclick="decideMergeRequest('${escAttr(r.server_uid)}','deny')">Deny</button>`
+        ? `<button class="save-btn merge-allow" onclick="decideMergeRequest('${jsStr(r.server_uid)}','allow')">Allow</button>
+           <button class="db-action-btn merge-danger" onclick="decideMergeRequest('${jsStr(r.server_uid)}','deny')">Deny</button>`
         : allowed
           ? `<span class="merge-locked" title="Only the managing panel can remove this link"><svg class="ic"><use href="#ic-lock-keyhole"/></svg>Managed</span>`
-          : `<button class="save-btn merge-allow" onclick="decideMergeRequest('${escAttr(r.server_uid)}','allow')">Allow</button>`;
+          : `<button class="save-btn merge-allow" onclick="decideMergeRequest('${jsStr(r.server_uid)}','allow')">Allow</button>`;
       return `<div class="merge-row">
         <div class="merge-row-main">
           <div class="merge-row-top"><b>${esc(r.hostname||r.host||r.server_uid)}</b>${mergeStatusChip(allowed?'connected':r.status)}</div>
@@ -3778,9 +3796,9 @@ async function loadUserManagement(){
         <div class="staff-grants">${esc(grantSummary(u.grants))}</div>
       </div>
       <div class="staff-actions">
-        <button class="db-action-btn" onclick="editPanelUser('${escAttr(u.username)}')">
+        <button class="db-action-btn" onclick="editPanelUser('${jsStr(u.username)}')">
           <svg class="ic"><use href="#ic-settings"/></svg>Edit</button>
-        <button class="db-action-btn staff-del" onclick="deletePanelUser('${escAttr(u.username)}')">
+        <button class="db-action-btn staff-del" onclick="deletePanelUser('${jsStr(u.username)}')">
           <svg class="ic"><use href="#ic-trash-2"/></svg>Delete</button>
       </div>
     </div>`).join('');
@@ -3906,7 +3924,7 @@ async function loadDbTable(page){
         return `<td class="db-cell${nul}" title="${escAttr(full)}">`
              + `<span class="db-cell-text">${esc(v==null?'null':full.slice(0,400))}</span></td>`;
       }).join('');
-      const actions=DB_WRITE?`<td class="db-row-actions"><button class="db-action-btn" onclick='dbEditRow(${JSON.stringify(String(pkVal))})'>Edit</button><button class="db-action-btn" style="color:var(--danger);" onclick="dbDeleteRow('${escAttr(pkCol)}','${escAttr(String(pkVal))}')">Delete</button></td>`:'';
+      const actions=DB_WRITE?`<td class="db-row-actions"><button class="db-action-btn" onclick="dbEditRow(${escAttr(JSON.stringify(String(pkVal)))})">Edit</button><button class="db-action-btn" style="color:var(--danger);" onclick="dbDeleteRow('${jsStr(pkCol)}','${jsStr(String(pkVal))}')">Delete</button></td>`:'';
       return `<tr data-pk="${escAttr(String(pkVal))}">${cells}${actions}</tr>`;
     }).join('');
     const totalPages=Math.max(1,Math.ceil((d.total||0)/25));
@@ -3941,7 +3959,7 @@ function dbEditRow(pkVal){
   const cells=row.querySelectorAll('td'); const pkCol=DB_COLUMNS[0];
   const inputs=DB_COLUMNS.map((c,i)=>`<input data-col="${escAttr(c)}" value="${escAttr(cells[i].getAttribute('title')||'')}" ${c===pkCol?'disabled':''} style="width:100px;">`).join('');
   row.innerHTML=`<td colspan="${DB_COLUMNS.length}"><div class="db-add-row-form" style="margin:0;">${inputs}</div></td>
-    <td class="db-row-actions"><button class="save-btn" onclick='dbSaveRow(${JSON.stringify(pkVal)})'>Save</button><button class="db-action-btn" onclick="loadDbTable(DB_CURRENT_PAGE)">Cancel</button></td>`;
+    <td class="db-row-actions"><button class="save-btn" onclick="dbSaveRow(${escAttr(JSON.stringify(pkVal))})">Save</button><button class="db-action-btn" onclick="loadDbTable(DB_CURRENT_PAGE)">Cancel</button></td>`;
 }
 async function dbSaveRow(pkVal){
   const row=document.querySelector(`tr[data-pk="${CSS.escape(pkVal)}"]`); if(!row) return;
@@ -4020,8 +4038,8 @@ async function loadProxyHosts(){
       </div>
       <span class="proxy-host-badge ${h.managed?'managed':''}">${h.managed?'managed here':'detected'}</span>
       <div class="proxy-host-actions">
-        ${h.managed?`<button class="db-action-btn" title="Edit this host" onclick="editProxyHost('${escAttr(h.file)}')"><svg class="ic"><use href="#ic-pencil"/></svg></button>
-        <button class="db-action-btn" title="Remove this host" style="color:var(--danger);" onclick="deleteProxyHost('${escAttr(h.file)}')"><svg class="ic"><use href="#ic-trash-2"/></svg></button>`
+        ${h.managed?`<button class="db-action-btn" title="Edit this host" onclick="editProxyHost('${jsStr(h.file)}')"><svg class="ic"><use href="#ic-pencil"/></svg></button>
+        <button class="db-action-btn" title="Remove this host" style="color:var(--danger);" onclick="deleteProxyHost('${jsStr(h.file)}')"><svg class="ic"><use href="#ic-trash-2"/></svg></button>`
         :`<span class="proxy-host-readonly" title="This server block was written by hand. Editing or deleting it here would overwrite somebody's work, so it is left alone.">Read-only</span>`}
       </div>
     </div>`;}).join('');
@@ -4392,7 +4410,7 @@ function mailAdminHtml(d){
       <td class="mono dns-val">${r.pending
         ? `<span class="mc-pending">${esc(r.pending)}…</span>`
         : `<span class="dns-v">${esc(r.value)}</span>
-           <button class="mc-copy" title="Copy value" onclick="copyVal(this.previousElementSibling.textContent,'${escAttr(r.type)} value')">copy</button>`}</td>
+           <button class="mc-copy" title="Copy value" onclick="copyVal(this.previousElementSibling.textContent,'${jsStr(r.type)} value')">copy</button>`}</td>
       <td style="color:var(--gray-600);">${esc(r.why)}</td></tr>`).join('');
 
   const inboundState=inb.ready?'<span class="cf-state cf-ok">receiving</span>'
@@ -4410,18 +4428,18 @@ function mailAdminHtml(d){
       <div class="mc-row">
         <span class="mc-k">Web UI</span>
         <span class="mc-v">https://${esc(mcHost)}:${esc(inb.https_port)}</span>
-        <button class="mc-copy" title="Copy URL" onclick="copyVal('https://${escAttr(mcHost)}:${escAttr(inb.https_port)}','Web UI URL')">copy</button>
+        <button class="mc-copy" title="Copy URL" onclick="copyVal('https://${jsStr(mcHost)}:${jsStr(inb.https_port)}','Web UI URL')">copy</button>
       </div>
       <div class="mc-row">
         <span class="mc-k">Username</span>
         <span class="mc-v">${esc(inb.admin_username||'admin')}</span>
-        <button class="mc-copy" title="Copy username" onclick="copyVal('${escAttr(inb.admin_username||'admin')}','Username')">copy</button>
+        <button class="mc-copy" title="Copy username" onclick="copyVal('${jsStr(inb.admin_username||'admin')}','Username')">copy</button>
       </div>
       ${mcPw?`<div class="mc-row">
         <span class="mc-k">Password</span>
         <span class="mc-v" id="mailcow-pw" data-real="${escAttr(mcPw)}">••••••••••••</span>
         <button class="mc-copy" id="mailcow-pw-toggle" title="Show or hide the password" onclick="mailcowPwToggle()">show</button>
-        <button class="mc-copy" title="Copy password" onclick="copyVal('${escAttr(mcPw)}','Password')">copy</button>
+        <button class="mc-copy" title="Copy password" onclick="copyVal('${jsStr(mcPw)}','Password')">copy</button>
       </div>`:`<div class="mc-row">
         <span class="mc-k">Password</span>
         <span class="mc-v mc-pending">${inb.setup_busy?'Being set…':'Appears once the stack is running.'}</span>
@@ -4434,7 +4452,7 @@ function mailAdminHtml(d){
         <span class="mc-k">API key</span>
         <span class="mc-v" id="mailcow-key" data-real="${escAttr(mcKey)}">••••••••••••</span>
         <button class="mc-copy" id="mailcow-key-toggle" title="Show or hide the API key" onclick="mailcowKeyToggle()">show</button>
-        <button class="mc-copy" title="Copy API key" onclick="copyVal('${escAttr(mcKey)}','API key')">copy</button>
+        <button class="mc-copy" title="Copy API key" onclick="copyVal('${jsStr(mcKey)}','API key')">copy</button>
       </div>`:`<div class="mc-row">
         <span class="mc-k">API key</span>
         <span class="mc-v mc-pending">${inb.setup_busy?'Being created…':'Created automatically once the stack is running.'}</span>
@@ -4591,11 +4609,11 @@ function mailAdminHtml(d){
         </div>
         <div class="cf-row-acts">
           <select class="field-input" style="padding:5px 8px;font-size:12px;"
-                  onchange="mailAssign('${escAttr(b.address)}',this.value)">
+                  onchange="mailAssign('${jsStr(b.address)}',this.value)">
             <option value=""${b.owner?'':' selected'}>Admin only</option>
             ${staff.map(u=>`<option value="${escAttr(u)}"${b.owner===u?' selected':''}>${esc(u)}</option>`).join('')}
           </select>
-          <button class="db-action-btn cf-danger" onclick="mailDeleteBox('${escAttr(b.address)}')">Delete</button>
+          <button class="db-action-btn cf-danger" onclick="mailDeleteBox('${jsStr(b.address)}')">Delete</button>
         </div></div>`).join('')
       :'<div class="empty-state">No addresses yet.</div>'}
     </div>
@@ -5022,8 +5040,8 @@ function renderTunnel(){
             <div class="cf-row-sub">${esc(bits.join(' · '))}</div>
           </div>
           <div class="cf-row-acts">
-            ${t.name===active?'':`<button class="db-action-btn" onclick="tunnelSetActive('${escAttr(t.name)}')">Run this one</button>`}
-            <button class="db-action-btn cf-danger" onclick="tunnelDelete('${escAttr(t.name)}')">Delete</button>
+            ${t.name===active?'':`<button class="db-action-btn" onclick="tunnelSetActive('${jsStr(t.name)}')">Run this one</button>`}
+            <button class="db-action-btn cf-danger" onclick="tunnelDelete('${jsStr(t.name)}')">Delete</button>
           </div></div>`;
       }).join('');
     }
@@ -5045,7 +5063,7 @@ function renderTunnel(){
           <div class="cf-row-sub">${esc(r.tunnel)} · ${r.dns_ok?'DNS record in place':'DNS record missing'+(r.detail?': '+r.detail:'')}</div>
         </div>
         <div class="cf-row-acts">
-          <button class="db-action-btn cf-danger" onclick="tunnelDeleteRoute('${escAttr(r.hostname)}')">Remove</button>
+          <button class="db-action-btn cf-danger" onclick="tunnelDeleteRoute('${jsStr(r.hostname)}')">Remove</button>
         </div></div>`).join('');
     }
   }
@@ -5223,11 +5241,11 @@ async function loadFirewall(){
         ${r.auto?'<span class="px-fw-auto">auto</span>':''}
         <span class="px-switch" title="${r.enabled?'Allowed':'Closed'}">
           <input type="checkbox"${r.enabled?' checked':''}
-                 onchange="toggleFirewallRule(${r.port},'${escAttr(r.protocol)}','${escAttr(r.direction)}',this)">
+                 onchange="toggleFirewallRule(${r.port},'${jsStr(r.protocol)}','${jsStr(r.direction)}',this)">
           <span class="px-switch-track"><span class="px-switch-knob"></span></span>
         </span>
         <button class="db-action-btn" style="color:var(--danger);" title="Delete this rule"
-                onclick="deleteFirewallRule(${r.port},'${escAttr(r.protocol)}','${escAttr(r.direction)}')">
+                onclick="deleteFirewallRule(${r.port},'${jsStr(r.protocol)}','${jsStr(r.direction)}')">
           <svg class="ic"><use href="#ic-trash-2"/></svg></button>
       </div>`).join('');
     };
@@ -5240,7 +5258,7 @@ async function loadFirewall(){
         <div class="px-fw-block-ip">${esc(b.ip)}</div>
         <div class="px-fw-block-why">${esc(b.reason||'no reason recorded')}${b.source?' &middot; '+esc(b.source):''}</div>
       </div>
-      <button class="db-action-btn" onclick="unblockFirewallIp('${escAttr(b.ip)}')">Unblock</button>
+      <button class="db-action-btn" onclick="unblockFirewallIp('${jsStr(b.ip)}')">Unblock</button>
     </div>`).join(''):'<div class="empty-state">Nothing is blocked.</div>';
   }catch(e){
     $('px-fw-in').innerHTML='<div class="empty-state">Failed to load.</div>';
@@ -5313,15 +5331,15 @@ function renderServices(){
   const canStop=!!((window.MGMT_PERMS||{}).svc_stop);
   body.innerHTML=`<table><thead><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr></thead><tbody>`+
     list.map(s=>{ const on=s.active==='active';
-      const restart=canRestart?`<button class="db-action-btn" onclick="svc('${esc(s.short)}','restart')">Restart</button>`:'';
+      const restart=canRestart?`<button class="db-action-btn" onclick="svc('${jsStr(s.short)}','restart')">Restart</button>`:'';
       const stopStart=on
-        ? (canStop?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="svc('${esc(s.short)}','stop')">Stop</button>`:'')
-        : (canRestart?`<button class="db-action-btn" style="border-color:var(--success);color:var(--success);" onclick="svc('${esc(s.short)}','start')">Start</button>`:'');
+        ? (canStop?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="svc('${jsStr(s.short)}','stop')">Stop</button>`:'')
+        : (canRestart?`<button class="db-action-btn" style="border-color:var(--success);color:var(--success);" onclick="svc('${jsStr(s.short)}','start')">Start</button>`:'');
       return `<tr><td style="font-family:var(--mono);font-size:12px;">${esc(s.short)}</td>
         <td><span style="font-weight:700;color:${on?'var(--success)':(s.active==='failed'?'var(--danger)':'var(--gray-500)')}">${esc(s.active)}</span><span style="color:var(--gray-500);font-size:11px;"> / ${esc(s.sub)}</span></td>
         <td style="color:var(--gray-600);">${esc(s.description)}</td>
         <td style="white-space:nowrap;">${restart}${stopStart}
-          <button class="db-action-btn" onclick="svcDetail('${esc(s.short)}')">Status</button></td></tr>`;
+          <button class="db-action-btn" onclick="svcDetail('${jsStr(s.short)}')">Status</button></td></tr>`;
     }).join('')+`</tbody></table>`;
 }
 async function svc(name,action){
@@ -5353,7 +5371,7 @@ function showSecSection(name){
 }
 function secHeader(label,clearKind,liveNote){
   const n=_secCounts[clearKind]; const total=(n===undefined||n===null)?'n/a':n.toLocaleString();
-  const clearBtn=clearKind?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="clearSecLog('${clearKind}','${esc(label)}')"><svg class="ic"><use href="#ic-trash-2"/></svg>Clear ${esc(label)}</button>`:'';
+  const clearBtn=clearKind?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);" onclick="clearSecLog('${clearKind}','${jsStr(label)}')"><svg class="ic"><use href="#ic-trash-2"/></svg>Clear ${esc(label)}</button>`:'';
   return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><span style="font-size:12px;color:var(--gray-600);">${esc(liveNote||'')}</span>
     <span style="margin-left:auto;font-size:12px;font-weight:700;padding:3px 9px;border-radius:4px;background:var(--gray-100);">Total stored: ${total}</span>${clearBtn}</div>`;
 }
@@ -5427,7 +5445,7 @@ function renderSecSection(){
     c.innerHTML=secHeader('SSH Events','ssh','SSH key fingerprints presented during authentication.')+`<table><thead><tr><th>Timestamp</th><th>IP</th><th>Fingerprint</th></tr></thead><tbody>${rows||'<tr><td colspan="3" style="color:var(--gray-400);text-align:center;">No fingerprint events.</td></tr>'}</tbody></table>`; return;
   }
   if(_secSection==='ssh-top-ips'){
-    const rows=(_secSSHData.ip_stats||[]).map(s=>`<tr><td style="cursor:pointer;text-decoration:underline dotted;" onclick="sshAttacker('${escAttr(s.ip)}')"><b>${esc(s.ip)}</b></td><td>${s.attempts}</td><td style="color:${s.success>0?'var(--success)':'var(--danger)'}">${s.success>0?s.success+' ✓':'0'}</td><td style="color:var(--gray-600);font-size:11px;">${esc(s.last_seen)}</td><td><button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${escAttr(s.ip)}')">Block device</button></td></tr>`).join('');
+    const rows=(_secSSHData.ip_stats||[]).map(s=>`<tr><td style="cursor:pointer;text-decoration:underline dotted;" onclick="sshAttacker('${jsStr(s.ip)}')"><b>${esc(s.ip)}</b></td><td>${s.attempts}</td><td style="color:${s.success>0?'var(--success)':'var(--danger)'}">${s.success>0?s.success+' ✓':'0'}</td><td style="color:var(--gray-600);font-size:11px;">${esc(s.last_seen)}</td><td><button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${jsStr(s.ip)}')">Block device</button></td></tr>`).join('');
     c.innerHTML=secHeader('SSH Events','ssh','Top IPs by connection attempts (green = got in). Click an IP to see what it tried.')+`<table><thead><tr><th>IP</th><th>Attempts</th><th>Success</th><th>Last Seen</th><th>Action</th></tr></thead><tbody>${rows||'<tr><td colspan="5" style="color:var(--gray-400);text-align:center;">No data.</td></tr>'}</tbody></table>`; return;
   }
   if(_secSection==='ssh-events'){
@@ -5435,8 +5453,8 @@ function renderSecSection(){
        hammering the log and then having to go find it in another section to do
        anything about it is where the old layout gave up. */
     const rows=(_secSSHData.events||[]).slice(0,200).map(e=>{ const color=e.event==='ACCEPTED'?'var(--success)':e.event==='FAILED'?'var(--danger)':'var(--gray-600)';
-      const act=e.ip?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${escAttr(e.ip)}')">Block IP</button>`:'';
-      return `<tr><td style="white-space:nowrap;font-size:11px;">${esc(e.ts)}</td><td style="color:${color};font-weight:${e.event==='ACCEPTED'?'700':'400'}">${esc(e.event)}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="sshAttacker('${escAttr(e.ip||'')}')">${esc(e.ip??'n/a')}</td><td>${esc(e.user??'n/a')}</td><td>${esc(e.method??'n/a')}</td><td style="font-family:monospace;font-size:10px;">${esc(e.fingerprint??'')}</td><td>${act}</td></tr>`;}).join('');
+      const act=e.ip?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${jsStr(e.ip)}')">Block IP</button>`:'';
+      return `<tr><td style="white-space:nowrap;font-size:11px;">${esc(e.ts)}</td><td style="color:${color};font-weight:${e.event==='ACCEPTED'?'700':'400'}">${esc(e.event)}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="sshAttacker('${jsStr(e.ip||'')}')">${esc(e.ip??'n/a')}</td><td>${esc(e.user??'n/a')}</td><td>${esc(e.method??'n/a')}</td><td style="font-family:monospace;font-size:10px;">${esc(e.fingerprint??'')}</td><td>${act}</td></tr>`;}).join('');
     c.innerHTML=secHeader('SSH Events','ssh',`All SSH events (most recent first), persisted across journald rotation. ${_secSSHData.autoblock_note||''}`)+`<table><thead><tr><th>Timestamp</th><th>Event</th><th>IP</th><th>User</th><th>Method</th><th>Fingerprint</th><th>Action</th></tr></thead><tbody>${rows||'<tr><td colspan="7" style="color:var(--gray-400);text-align:center;">No events.</td></tr>'}</tbody></table>`; return;
   }
   if(_secSection==='web-logs'){
@@ -5446,8 +5464,8 @@ function renderSecSection(){
        actually need to know when the same machine keeps trying. */
     const rows=(_secSSHData._webLogs||[]).map((e,i)=>{ const ok=e.success;
       const dev=e.fingerprint?`<span title="${escAttr((e.fingerprint||'')+' · '+(e.fp_hash||''))}">${esc(e.fingerprint)}</span>`:'<span style="color:var(--gray-400);">not recorded</span>';
-      const act=e.ip?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${escAttr(e.ip)}')">Block IP</button>`:'';
-      return `<tr style="${!ok?'background:color-mix(in srgb, var(--danger) 4%, transparent)':''}"><td style="white-space:nowrap;font-size:11px;cursor:pointer;text-decoration:underline dotted;" onclick="openLineDetail('Web login',_secSSHData._webLogs[${i}])">${esc(String(e.ts).slice(0,19))}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${escAttr(e.ip)}')"><b>${esc(e.ip)}</b></td><td style="font-family:monospace;">${esc(e.username??'n/a')}</td><td style="color:${ok?'var(--success)':'var(--danger)'};font-weight:700">${ok?'OK':'FAIL'}</td><td style="font-size:11px;">${dev}</td><td style="font-size:11px;color:var(--gray-600);">${esc(e.details??'')}</td><td>${act}</td></tr>`;}).join('');
+      const act=e.ip?`<button class="db-action-btn" style="border-color:var(--danger);color:var(--danger);font-size:11px;padding:2px 8px;" onclick="sshBlock('${jsStr(e.ip)}')">Block IP</button>`:'';
+      return `<tr style="${!ok?'background:color-mix(in srgb, var(--danger) 4%, transparent)':''}"><td style="white-space:nowrap;font-size:11px;cursor:pointer;text-decoration:underline dotted;" onclick="openLineDetail('Web login',_secSSHData._webLogs[${i}])">${esc(String(e.ts).slice(0,19))}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${jsStr(e.ip)}')"><b>${esc(e.ip)}</b></td><td style="font-family:monospace;">${esc(e.username??'n/a')}</td><td style="color:${ok?'var(--success)':'var(--danger)'};font-weight:700">${ok?'OK':'FAIL'}</td><td style="font-size:11px;">${dev}</td><td style="font-size:11px;color:var(--gray-600);">${esc(e.details??'')}</td><td>${act}</td></tr>`;}).join('');
     c.innerHTML=secHeader('Web Login Logs','web_logins',`Panel login history, ${_secSSHData._webTotal??0} total · ${_secSSHData._webSuccess??0} ok · ${_secSSHData._webFailed??0} failed. ${_secBlocked.ips} address(es) and ${_secBlocked.devices} device(s) blocked right now.`)+`<table><thead><tr><th>Timestamp</th><th>IP</th><th>Username</th><th>Result</th><th>Device</th><th>Details</th><th>Action</th></tr></thead><tbody>${rows||'<tr><td colspan="7" style="color:var(--gray-400);text-align:center;">No login records.</td></tr>'}</tbody></table>`; return;
   }
 }
@@ -5495,7 +5513,7 @@ async function loadAccessLog(c,page,ipF,pathF){
     const rows=logs.map(r=>{ const ua=r.user_agent||'';
       const browser=ua.match(/Chrome\/[\d.]+/)?'Chrome':ua.match(/Firefox\/[\d.]+/)?'Firefox':ua.match(/Safari\/[\d.]+/)?'Safari':ua.match(/curl/)?'curl':ua.match(/[Pp]ython/)?'Python':ua.match(/bot|crawl|spider/i)?'Bot':ua.slice(0,14)||'n/a';
       const pathCell=r.query?`${esc(r.path)}<span style="color:var(--gray-400);font-size:10px;">?${esc(r.query.slice(0,40))}</span>`:esc(r.path);
-      return `<tr><td style="font-size:11px;white-space:nowrap;cursor:pointer;text-decoration:underline dotted;" onclick="openAccessDetail(${r.id})">${esc(String(r.ts).slice(0,19))}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${escAttr(r.ip)}')"><b>${esc(r.ip)}</b></td><td style="font-weight:700;color:${methodColor(r.method)}">${esc(r.method)}</td><td style="font-family:monospace;font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;text-decoration:underline dotted;" onclick="loadAccessLog(document.getElementById('sec-content'),1,'','${escAttr(r.path)}')">${pathCell}</td><td style="font-weight:700;color:${statusColor(r.status_code)}">${r.status_code}</td><td style="font-size:11px;color:var(--gray-600);">${r.duration_ms??'n/a'}ms</td><td style="font-size:11px;color:var(--gray-600);">${esc(browser)}</td><td style="font-size:11px;color:var(--gray-600);">${esc(r.authed_user||'n/a')}</td></tr>`;}).join('');
+      return `<tr><td style="font-size:11px;white-space:nowrap;cursor:pointer;text-decoration:underline dotted;" onclick="openAccessDetail(${r.id})">${esc(String(r.ts).slice(0,19))}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${jsStr(r.ip)}')"><b>${esc(r.ip)}</b></td><td style="font-weight:700;color:${methodColor(r.method)}">${esc(r.method)}</td><td style="font-family:monospace;font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;text-decoration:underline dotted;" onclick="loadAccessLog(document.getElementById('sec-content'),1,'','${jsStr(r.path)}')">${pathCell}</td><td style="font-weight:700;color:${statusColor(r.status_code)}">${r.status_code}</td><td style="font-size:11px;color:var(--gray-600);">${r.duration_ms??'n/a'}ms</td><td style="font-size:11px;color:var(--gray-600);">${esc(browser)}</td><td style="font-size:11px;color:var(--gray-600);">${esc(r.authed_user||'n/a')}</td></tr>`;}).join('');
     const totalPages=Math.max(1,Math.ceil((d.total||0)/100));
     const prevBtn=page>1?`<button class="db-action-btn" onclick="loadAccessLog(document.getElementById('sec-content'),${page-1})">← Prev</button>`:'';
     const nextBtn=page<totalPages?`<button class="db-action-btn" onclick="loadAccessLog(document.getElementById('sec-content'),${page+1})">Next →</button>`:'';
@@ -5513,7 +5531,7 @@ async function loadWebSessions(c){
     const rows=(d.sessions||[]).map(s=>{ const isActive=s.status==='active', isExpired=s.status==='expired';
       const statusLabel=isActive?'<span style="color:var(--success);font-weight:700;">● ACTIVE</span>':isExpired?'<span style="color:var(--warn);">EXPIRED</span>':'<span style="color:var(--gray-500);">LOGGED OUT</span>';
       const ua=s.user_agent||''; const browser=ua.match(/Chrome\/[\d.]+/)?'Chrome':ua.match(/Firefox\/[\d.]+/)?'Firefox':ua.match(/Safari\/[\d.]+/)?'Safari':ua.slice(0,20)||'n/a';
-      return `<tr style="${isActive?'background:color-mix(in srgb, var(--success) 5%, transparent)':''}"><td style="font-family:monospace;font-size:11px;" title="${escAttr(s.session_id)}">${esc((s.session_id||'').slice(0,12))}…</td><td style="font-weight:600;">${esc(s.username)}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${escAttr(s.ip)}')"><b>${esc(s.ip)}</b></td><td style="font-size:11px;color:var(--gray-600);" title="${escAttr(ua)}">${esc(browser)}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.login_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.expires_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${s.logout_at?esc(String(s.logout_at).slice(0,19)):'<span style="color:var(--gray-400)">n/a</span>'}</td><td>${statusLabel}</td></tr>`;}).join('');
+      return `<tr style="${isActive?'background:color-mix(in srgb, var(--success) 5%, transparent)':''}"><td style="font-family:monospace;font-size:11px;" title="${escAttr(s.session_id)}">${esc((s.session_id||'').slice(0,12))}…</td><td style="font-weight:600;">${esc(s.username)}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${jsStr(s.ip)}')"><b>${esc(s.ip)}</b></td><td style="font-size:11px;color:var(--gray-600);" title="${escAttr(ua)}">${esc(browser)}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.login_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${esc(String(s.expires_at).slice(0,19))}</td><td style="font-size:11px;white-space:nowrap;">${s.logout_at?esc(String(s.logout_at).slice(0,19)):'<span style="color:var(--gray-400)">n/a</span>'}</td><td>${statusLabel}</td></tr>`;}).join('');
     c.innerHTML=secHeader('Sessions','sessions','Every web login session (active, expired, logged out).')+`
       <div style="display:flex;gap:16px;margin-bottom:14px;flex-wrap:wrap;"><div style="padding:10px 18px;border-radius:6px;border:1px solid var(--gray-200);background:var(--gray-50);"><div style="font-size:11px;color:var(--gray-600);text-transform:uppercase;letter-spacing:.6px;">Active Now</div><div style="font-size:22px;font-weight:700;color:var(--success);">${d.active??0}</div></div><div style="padding:10px 18px;border-radius:6px;border:1px solid var(--gray-200);background:var(--gray-50);"><div style="font-size:11px;color:var(--gray-600);text-transform:uppercase;letter-spacing:.6px;">Total Sessions</div><div style="font-size:22px;font-weight:700;">${d.total??0}</div></div></div>
       <table><thead><tr><th>Session ID</th><th>User</th><th>IP</th><th>Browser</th><th>Login</th><th>Expires</th><th>Logged Out</th><th>Status</th></tr></thead><tbody>${rows||'<tr><td colspan="8" style="color:var(--gray-400);text-align:center;">No sessions yet.</td></tr>'}</tbody></table>`;
@@ -5523,7 +5541,7 @@ async function loadWebBlocked(c){
   try{
     const d=await (await api('/api/system/web-blocked-ips')).json();
     const rows=(d.blocked||[]).map(b=>{ const isB=b.blocked_until&&new Date(b.blocked_until)>new Date();
-      return `<tr><td><b>${esc(b.ip)}</b></td><td style="color:var(--danger);font-weight:600;">${b.fail_count}</td><td style="font-size:11px;">${esc(String(b.first_fail).slice(0,19))}</td><td style="font-size:11px;">${esc(String(b.last_fail).slice(0,19))}</td><td style="font-size:11px;">${isB?`<span style="color:var(--danger);font-weight:600;">${esc(String(b.blocked_until).slice(0,19))}</span>`:'<span style="color:var(--gray-400)">n/a</span>'}</td><td style="font-size:11px;color:var(--gray-600);">${esc(b.note??'')}</td><td><button class="db-action-btn" style="color:var(--danger);" onclick="unblockWebIp('${escAttr(b.ip)}',this)">Unblock</button></td></tr>`;}).join('');
+      return `<tr><td><b>${esc(b.ip)}</b></td><td style="color:var(--danger);font-weight:600;">${b.fail_count}</td><td style="font-size:11px;">${esc(String(b.first_fail).slice(0,19))}</td><td style="font-size:11px;">${esc(String(b.last_fail).slice(0,19))}</td><td style="font-size:11px;">${isB?`<span style="color:var(--danger);font-weight:600;">${esc(String(b.blocked_until).slice(0,19))}</span>`:'<span style="color:var(--gray-400)">n/a</span>'}</td><td style="font-size:11px;color:var(--gray-600);">${esc(b.note??'')}</td><td><button class="db-action-btn" style="color:var(--danger);" onclick="unblockWebIp('${jsStr(b.ip)}',this)">Unblock</button></td></tr>`;}).join('');
     c.innerHTML=secHeader('Blocked IPs','blocked','IPs locked out of the panel.')+`
       <div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:6px;padding:14px 16px;margin-bottom:16px;"><div style="font-weight:700;font-size:13px;margin-bottom:10px;">Block an IP manually</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><input id="block-ip-input" placeholder="IP (1.2.3.4 or 1.2.3.0/24)" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--gray-200);border-radius:4px;font-family:monospace;font-size:13px;background:var(--white);color:var(--black);"><select id="block-ip-dur" style="padding:7px 10px;border:1px solid var(--gray-200);border-radius:4px;font-size:13px;background:var(--white);color:var(--black);"><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">1 week</option><option value="8760" selected>1 year</option></select><input id="block-ip-note" placeholder="Note (optional)" style="width:160px;padding:7px 10px;border:1px solid var(--gray-200);border-radius:4px;font-size:13px;background:var(--white);color:var(--black);"><button class="db-action-btn" style="background:var(--black);color:var(--white);padding:7px 16px;" onclick="manualBlockIp()">Block IP</button></div>
@@ -5537,7 +5555,7 @@ async function loadFpBlocked(c){
     const d=await (await api('/api/system/fp-blocked')).json();
     const rows=(d.blocked||[]).map(b=>{ const isB=b.blocked_until&&new Date(b.blocked_until)>new Date(); let sample=b.sample||'';
       try{ const o=JSON.parse(b.sample); sample=[o.platform,o.screen,o.timezone,o.gpu].filter(Boolean).join(' · '); }catch(_){}
-      return `<tr><td><code style="font-size:11px;">${esc((b.fp_hash||'').slice(0,16))}</code></td><td style="color:var(--danger);font-weight:600;">${b.fail_count}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${escAttr(b.last_ip||'')}')"><b>${esc(b.last_ip||'n/a')}</b></td><td style="font-size:11px;color:var(--gray-600);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escAttr(b.sample||'')}">${esc(sample.slice(0,60))}</td><td style="font-size:11px;">${esc(String(b.last_fail).slice(0,19))}</td><td style="font-size:11px;">${isB?`<span style="color:var(--danger);font-weight:600;">${esc(String(b.blocked_until).slice(0,19))}</span>`:'<span style="color:var(--gray-400)">expired</span>'}</td><td><button class="db-action-btn" style="color:var(--danger);" onclick="unblockFp('${escAttr(b.fp_hash)}',this)">Unblock</button></td></tr>`;}).join('');
+      return `<tr><td><code style="font-size:11px;">${esc((b.fp_hash||'').slice(0,16))}</code></td><td style="color:var(--danger);font-weight:600;">${b.fail_count}</td><td style="cursor:pointer;text-decoration:underline dotted;" onclick="openIpDetail('${jsStr(b.last_ip||'')}')"><b>${esc(b.last_ip||'n/a')}</b></td><td style="font-size:11px;color:var(--gray-600);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escAttr(b.sample||'')}">${esc(sample.slice(0,60))}</td><td style="font-size:11px;">${esc(String(b.last_fail).slice(0,19))}</td><td style="font-size:11px;">${isB?`<span style="color:var(--danger);font-weight:600;">${esc(String(b.blocked_until).slice(0,19))}</span>`:'<span style="color:var(--gray-400)">expired</span>'}</td><td><button class="db-action-btn" style="color:var(--danger);" onclick="unblockFp('${jsStr(b.fp_hash)}',this)">Unblock</button></td></tr>`;}).join('');
     c.innerHTML=secHeader('Blocked Devices','fp_blocked','Machines locked out by device fingerprint (stay blocked even if IP changes).')+`<table><thead><tr><th>Device fingerprint</th><th>Fails</th><th>Last IP</th><th>Device summary</th><th>Last Attempt</th><th>Blocked Until</th><th>Action</th></tr></thead><tbody>${rows||'<tr><td colspan="7" style="color:var(--gray-400);text-align:center;">No devices blocked.</td></tr>'}</tbody></table>`;
   }catch(e){ c.innerHTML=`<div class="empty-state">Error: ${esc(String(e))}</div>`; }
 }
@@ -6644,11 +6662,11 @@ function tgRenderUsers(rows){
         <div class="px-fw-rule-port">${esc(name)}</div>
         <div class="px-fw-rule-note">${r.telegram_id} &middot; ${esc(r.role)}${bound}${r.last_seen?' &middot; last seen '+esc(r.last_seen):''}</div>
       </div>
-      <select class="field-input" style="max-width:130px;" onchange="setTelegramRole('${r.telegram_id}',this.value)">
+      <select class="field-input" style="max-width:130px;" onchange="setTelegramRole('${jsStr(r.telegram_id)}',this.value)">
         ${['admin','user','blocked'].map(x=>`<option value="${x}"${x===r.role?' selected':''}>${x}</option>`).join('')}
       </select>
       <button class="db-action-btn" style="color:var(--danger);" title="Remove from the bot"
-              onclick="revokeTelegramId('${r.telegram_id}')">
+              onclick="revokeTelegramId('${jsStr(r.telegram_id)}')">
         <svg class="ic"><use href="#ic-trash-2"/></svg></button>
     </div>`;
   }).join('');
@@ -6664,9 +6682,9 @@ function tgRenderPending(rows){
         <div class="px-fw-rule-port">${esc(name)}</div>
         <div class="px-fw-rule-note">${r.telegram_id} &middot; ${r.messages} message(s) &middot; last ${esc(r.last_seen)}</div>
       </div>
-      <button class="db-action-btn" onclick="setTelegramRole('${r.telegram_id}','user')">Allow as user</button>
-      <button class="save-btn" onclick="setTelegramRole('${r.telegram_id}','admin')">Allow as admin</button>
-      <button class="db-action-btn" onclick="setTelegramRole('${r.telegram_id}','blocked')">Block</button>
+      <button class="db-action-btn" onclick="setTelegramRole('${jsStr(r.telegram_id)}','user')">Allow as user</button>
+      <button class="save-btn" onclick="setTelegramRole('${jsStr(r.telegram_id)}','admin')">Allow as admin</button>
+      <button class="db-action-btn" onclick="setTelegramRole('${jsStr(r.telegram_id)}','blocked')">Block</button>
     </div>`;
   }).join('');
 }
@@ -6678,8 +6696,8 @@ function tgRenderLog(rows){
     const name=r.tg_username?('@'+r.tg_username):(r.display_name||'unnamed');
     const dir=r.direction==='in'?'received':'sent';
     const allow=(r.direction==='in'&&!r.allowed)
-      ? `<button class="db-action-btn" onclick="setTelegramRole('${r.telegram_id}','user')">Allow</button>
-         <button class="save-btn" onclick="setTelegramRole('${r.telegram_id}','admin')">Allow as admin</button>` : '';
+      ? `<button class="db-action-btn" onclick="setTelegramRole('${jsStr(r.telegram_id)}','user')">Allow</button>
+         <button class="save-btn" onclick="setTelegramRole('${jsStr(r.telegram_id)}','admin')">Allow as admin</button>` : '';
     return `<div class="px-fw-rule">
       <div class="px-fw-rule-info">
         <div class="px-fw-rule-note">${esc(r.ts)} &middot; ${dir} &middot; ${esc(name)} &middot; <code>${r.telegram_id}</code>${r.allowed?'':' &middot; not allowed'}</div>

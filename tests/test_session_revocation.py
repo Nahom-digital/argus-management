@@ -72,10 +72,15 @@ def test_recreating_the_name_clears_the_tombstone_and_lets_a_new_login_in(staff)
         assert r.status_code == 200, r.text
 
         with TestClient(panel.app, client=("127.0.0.1", 51105)) as fresh:
-            login = fresh.post("/api/login", json={
+            # The login response scopes the cookie to MGMT_BASE so it cannot
+            # collide with MainApp's own session cookie, and a cookie is only
+            # sent back on a request under its path. Use the public prefix
+            # here, which is how a browser reaches this panel.
+            base = panel.MGMT_BASE
+            login = fresh.post(f"{base}/api/login", json={
                 "username": STAFF, "password": NEW_PASSWORD})
             assert login.status_code == 200, login.text
-            assert fresh.get("/api/services").status_code == 200
+            assert fresh.get(f"{base}/api/services").status_code == 200
 
         assert old.get("/api/services").status_code == 401, \
             "the old token must not come back with the recreated name"

@@ -113,6 +113,22 @@ def burn_time():
     hashlib.pbkdf2_hmac("sha256", b"\x00" * 12,
                         b"\x00" * _CODE_SALT_BYTES, _CODE_ITERATIONS)
 
+def burn_lookup_time():
+    """The work of looking a code up: one KDF check per stored code.
+
+    A real account has CODE_COUNT unused rows and consume_code() evaluates
+    every one of them, so an unknown username has to burn CODE_COUNT times too.
+    Burning once made a real admin name measurably slower than a fake one.
+    """
+    for _ in range(CODE_COUNT):
+        burn_time()
+
+# Same shape as a real stored hash, with a fixed salt and digest. It is never
+# matched against anything; it only has to cost one KDF evaluation when an
+# account has fewer than CODE_COUNT rows left.
+_DUMMY_CODE_HASH = (f"pbkdf2${_CODE_ITERATIONS}"
+                    f"${'00' * _CODE_SALT_BYTES}${'00' * 32}")
+
 
 # --------------------------------------------------------------------------- #
 # storage
@@ -198,12 +214,14 @@ def consume_code(conn, username: str, code: str, ip: str = "") -> bool:
                     "WHERE username = %s AND used_at IS NULL ORDER BY id",
                     (username,))
         rows = cur.fetchall()
-        if not rows:
-            burn_time()
-            return False
+        # Every unused row is evaluated, and the list is padded to CODE_COUNT
+        # so an account with one code left costs the same as one with five.
+        # The padded rows use a dummy hash that cannot match.
+        checks = list(rows[:CODE_COUNT])
+        checks += [(None, _DUMMY_CODE_HASH)] * (CODE_COUNT - len(checks))
 
         matched_id = None
-        for row_id, code_hash in rows:
+        for row_id, code_hash in checks:
             if verify_code(digits, code_hash) and matched_id is None:
                 matched_id = row_id
         if matched_id is None:

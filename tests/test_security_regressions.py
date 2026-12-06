@@ -242,9 +242,11 @@ def test_the_ingress_gate_does_not_take_the_callers_word_for_who_they_are():
     assert panel._client_ip(proxied) == "198.51.100.9", \
         "the visitor Cloudflare named is who gets logged and blocked"
 
-    # No Cloudflare in front: the leftmost forwarded entry is the visitor, and
-    # only the leftmost, so appending entries cannot shift the blame.
-    plain = Req("127.0.0.1", {"x-forwarded-for": "198.51.100.9, 10.0.0.1, 10.0.0.2"})
+    # No Cloudflare in front: the proxy appends the address it saw to the end
+    # of the list, so the rightmost entry is the visitor. A caller that
+    # prepends its own entries ("10.9.9.9, 198.51.100.9") must not be able to
+    # choose the address it is logged and blocked under.
+    plain = Req("127.0.0.1", {"x-forwarded-for": "10.9.9.9, 198.51.100.9"})
     assert panel._hop_ip(plain) == "127.0.0.1"
     assert panel._ingress_allowed("127.0.0.1") is True
     assert panel._client_ip(plain) == "198.51.100.9"
