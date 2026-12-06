@@ -4325,7 +4325,7 @@ async function deleteProxyHost(filename){
 
    Which way a message went is part of every row, because "did that leave
    the building" is the first thing anybody asks about a sent message. */
-let MAIL={}, MAIL_FOLDER='inbox', MAIL_MSGS=[], MAIL_OPEN=null, _mailBadgeTimer=null;
+let MAIL={}, MAIL_FOLDER='inbox', MAIL_MSGS=[], MAIL_OPEN=null, _mailBadgeTimer=null, MAIL_JOB=null;
 
 async function loadMail(){
   const setup=$('mail-setup'); if(!setup) return;
@@ -4333,12 +4333,12 @@ async function loadMail(){
     const d=await getJSON('/api/mail/overview'); if(!d) return;
     MAIL=d;
     renderMailSetup();
-    const hasBox=(d.boxes||[]).length>0;
-    cfShow('mail-main', d.configured&&hasBox);
-    if(d.configured&&hasBox){
-      fillMailBoxes();
-      loadMailMessages();
-    }
+    /* Local mail needs nothing set up, so the pane is always usable: a staff
+       member with no address assigned can still write to somebody on the
+       panel. An empty inbox that says so is better than a hidden pane. */
+    cfShow('mail-main', true);
+    fillMailBoxes();
+    loadMailMessages();
     setMailBadge(d.unread||0);
   }catch(e){
     setup.innerHTML='<div class="empty-state">Could not load mail.</div>';
@@ -4346,35 +4346,51 @@ async function loadMail(){
 }
 
 function renderMailSetup(){
-  const el=$('mail-setup'); const d=MAIL||{};
-  const running=!!d.configured&&(d.boxes||[]).length>0;
+  const el=$('mail-setup'); const d=MAIL||{}; const inb=d.inbound||{};
+  const boxes=d.boxes||[];
+  const running=boxes.length>0;
   cfShow('mail-settings-btn', !!d.is_admin&&running);
   el.hidden=false;
   if(!d.is_admin){
-    if(!d.configured){
+    if(!boxes.length){
+      /* The honest sentence, then what still works. */
       el.innerHTML=`<div class="mail-empty-note">
-        <b>Mail is not configured yet.</b><br>
-        An administrator has to set up the mail domain before addresses can exist.
-        Ask them to do it, and your address will appear here.</div>`;
+        <b>You have no email address yet.</b><br>
+        Nothing has been assigned to <b>${esc(d.username||'this account')}</b>, so mail
+        from outside will not reach you.
+        <br><br>
+        <b>Local mail still works.</b> You can write to other people on this panel
+        as <span class="mono">${esc(d.local_sender||'')}</span>. Those messages are
+        delivered inside the panel and never leave this server. An administrator
+        can assign you a real address on <b>${esc(d.domain||d.local_domain||'the mail domain')}</b>
+        when it is set up.</div>`;
       return;
     }
-    if(!(d.boxes||[]).length){
+    if(boxes.every(b=>b.local_only)){
       el.innerHTML=`<div class="mail-empty-note">
-        <b>You do not have an address yet.</b><br>
-        Mail is running on <b>${esc(d.domain)}</b>. An administrator can create an
-        address for you and assign it to <b>${esc(d.username)}</b>.</div>`;
+        <b>Local mail only.</b><br>
+        Your address <span class="mono">${esc(boxes[0].address)}</span> delivers inside
+        this panel. Mail from outside will not arrive until an administrator sets up
+        the mail domain.</div>`;
       return;
     }
     el.innerHTML='';
     return;
   }
   el.innerHTML=mailAdminHtml(d);
-  // Nobody opens Mail to look at a relay password. Once there is mail to read,
-  // the settings fold away behind the button in the bar; while there is not,
-  // they stay open, because they are the whole page.
+  /* Nobody opens Mail to look at a relay password. Once there is mail to read,
+     the settings fold away behind the button in the bar; while there is not,
+     they stay open, because they are the whole page. */
   el.hidden=running;
   const btn=$('mail-settings-btn');
   if(btn) btn.setAttribute('aria-expanded','false');
+  /* A job that was already running when the page loaded still has progress to
+     show, so the poll is picked back up rather than waiting for a click. */
+  if(inb.busy) mailWatchJob();
+  else if(inb.install&&inb.install.busy) installWatchJob();
+  /* A finished job is worth keeping on the card: the last install lines are
+     how the operator knows why something did or did not work. */
+  if(MAIL_JOB) jobRender('mail-job-progress', MAIL_JOB);
 }
 
 function mailNothingOpenHtml(){
@@ -4466,10 +4482,12 @@ function mailAdminHtml(d){
 
   const setup=!d.configured?`
     <div class="cfg-card cfg-card-wide">
-      <div class="device-title">Set the mail domain</div>
+      <div class="device-title">Set the mail domain (optional)</div>
       <div class="settings-subtitle" style="margin:6px 0 14px;">
-        Every address on this system lives under one domain. It is asked once,
-        and the two buttons below disappear once it is answered.
+        Local mail works without this: people on this panel can message each other
+        as <span class="mono">username@${esc(d.local_domain||'')}</span> and nothing
+        leaves this server. Set a domain when you want mail from outside, which is
+        also what sets up mailcow.
       </div>
       <div class="cf-add-row">
         <input class="field-input" id="mail-domain" type="text" maxlength="253"
@@ -4477,11 +4495,12 @@ function mailAdminHtml(d){
       </div>
       <div class="cf-btn-row" style="margin-top:12px;">
         <button class="save-btn" onclick="mailConfigureInbound()">Configure inbound mail</button>
-        <button class="db-action-btn" onclick="mailConfigureOutbound()">Configure outbound mail</button>
+        <button class="db-action-btn" onclick="mailConfigureOutbound()">Save the domain only</button>
       </div>
       <div class="field-hint" style="margin-top:10px;">
         Inbound sets up mailcow on this server and opens port 25 so mail can
-        arrive. Outbound only needs a relay to hand mail to, and works on its own.
+        arrive. Saving the domain only is for a panel that sends through a relay
+        and is not ready to pull the mailcow stack yet.
       </div>
       <div class="save-feedback" id="mail-domain-feedback"></div>
     </div>`:'';
@@ -4500,6 +4519,13 @@ function mailAdminHtml(d){
         <span>Compose: ${inb.compose?'ready':'missing'}</span>
         <span>Containers: ${inb.containers_running||0}/${inb.containers_total||0}</span>
         <span>Port 25: ${inb.smtp_listening?'listening':'closed'}</span>
+        <span>Web UI: ${esc(inb.https_port||'')}</span>
+      </div>
+      <div class="field-hint" style="margin-top:10px;">
+        Local mail works with none of this installed. An address on
+        <span class="mono">${esc(d.local_domain||'')}</span> delivers inside this panel
+        only, which is what lets staff with no address assigned yet still write to
+        each other. mailcow is only needed to send and receive mail outside.
       </div>
       ${mcLogin}
       ${(inb.problems||[]).map(p=>`<div class="cf-missing">${esc(p)}</div>`).join('')}
@@ -4510,6 +4536,7 @@ function mailAdminHtml(d){
         <button class="db-action-btn" onclick="mailInbound('stop')" ${inb.installed?'':'disabled'}>Stop</button>
       </div>
       <div class="save-feedback" id="mail-inbound-feedback">${inb.busy?esc(inb.action+'…'):''}</div>
+      <div class="job-progress" id="mail-job-progress" hidden></div>
       <div class="field-group" style="margin-top:16px;">
         <label class="field-label" for="mail-api-key">mailcow API key</label>
         <div class="field-hint">Read and write, from mailcow's own admin page. With it,
@@ -4573,12 +4600,12 @@ function mailAdminHtml(d){
     </div>
   </div>
 
-  ${d.configured?`
   <div class="cfg-card cfg-card-wide" style="margin-top:16px;">
-    <div class="device-title">Addresses on ${esc(d.domain)}</div>
+    <div class="device-title">Addresses on ${esc(d.domain||d.local_domain)}</div>
     <div class="settings-subtitle" style="margin:6px 0 14px;">
-      Create an address and hand it to somebody. An address with no owner is one
-      only you can read.
+      ${d.configured
+        ? 'Create an address and hand it to somebody. An address with no owner is one only you can read.'
+        : `No mail domain is set up, so these addresses are local only: they deliver inside this panel and nothing from outside can reach them.`}
     </div>
     <div class="cf-route-form">
       <div class="cf-field">
@@ -4604,7 +4631,7 @@ function mailAdminHtml(d){
     <div style="margin-top:16px;">
       ${boxes.length?boxes.map(b=>`<div class="cf-row">
         <div class="cf-row-main">
-          <div class="cf-row-name">${esc(b.address)}${b.server_side?' <span class="cf-badge">on the server</span>':''}</div>
+          <div class="cf-row-name">${esc(b.address)}${b.local_only?' <span class="cf-badge">local only</span>':b.server_side?' <span class="cf-badge">on the server</span>':''}</div>
           <div class="cf-row-sub">${esc(b.full_name||'no display name')} · ${b.owner?'belongs to '+esc(b.owner):'admin only'}${b.unread?' · '+b.unread+' unread':''}</div>
         </div>
         <div class="cf-row-acts">
@@ -4617,12 +4644,34 @@ function mailAdminHtml(d){
         </div></div>`).join('')
       :'<div class="empty-state">No addresses yet.</div>'}
     </div>
-  </div>`:''}`;
+  </div>`;
 }
 
 function mailFeedback(id, ok, text){
   const fb=$(id); if(!fb) return;
   fb.className='save-feedback '+(ok?'ok':'err'); fb.textContent=text;
+}
+
+/* A long install is the one thing on this page that takes minutes. Steps, a
+   bar and the last lines of output are what tell a working install from a
+   stalled one, so every job (packages and mailcow alike) is drawn the same. */
+function jobProgressHtml(j){
+  const steps=(j&&j.steps)||[], lines=(j&&j.log)||[];
+  if(!steps.length&&!lines.length) return '';
+  const pct=Math.max(0,Math.min(100,Number(j&&j.percent)||0));
+  const list=steps.map(s=>`<li class="job-step is-${escAttr(s.state)}">${esc(s.label)}</li>`).join('');
+  const tail=lines.slice(-6).map(l=>`<div class="job-log-line">${esc(l)}</div>`).join('');
+  return `<div class="job-head"><span>${esc((j&&j.action)||'Working')}</span>
+      <span class="job-pct">${pct}%</span></div>
+    <div class="job-bar"><span style="width:${pct}%"></span></div>
+    ${list?`<ol class="job-steps">${list}</ol>`:''}
+    ${tail?`<div class="job-log">${tail}</div>`:''}`;
+}
+function jobRender(id, j){
+  const el=$(id); if(!el) return;
+  const html=jobProgressHtml(j);
+  el.innerHTML=html;
+  el.hidden=!html;
 }
 
 async function mailPost(path, payload, feedbackId, okMessage){
@@ -4678,32 +4727,54 @@ async function installMissing(){
   if(d) installWatchJob();
 }
 
+let _installJobTimer=null;
 function installWatchJob(){
+  if(_installJobTimer){ clearTimeout(_installJobTimer); _installJobTimer=null; }
   const tick=async()=>{
+    _installJobTimer=null;
     try{
       const j=await getJSON('/api/system/install'); if(!j) return;
-      if(j.busy){ mailFeedback('mail-inbound-feedback',true,j.action+'… '+j.seconds+'s'); setTimeout(tick,4000); return; }
+      MAIL_JOB=j;
+      if(j.busy){
+        mailFeedback('mail-inbound-feedback',true,
+          'Installing '+(j.action||'packages')+'… '+(j.seconds||0)+'s'+(j.step?' · '+j.step:''));
+        jobRender('mail-job-progress',j);
+        _installJobTimer=setTimeout(tick,2000); return;
+      }
       if(j.error) mailFeedback('mail-inbound-feedback',false,j.error);
       else if(j.action) mailFeedback('mail-inbound-feedback',true,j.output||'Installed.');
+      jobRender('mail-job-progress',j);
       loadMail();
-    }catch(e){ /* the next tick may work */ }
+    }catch(e){ _installJobTimer=setTimeout(tick,4000); }
   };
-  setTimeout(tick,2000);
+  _installJobTimer=setTimeout(tick,1000);
 }
 
+let _mailJobTimer=null;
 function mailWatchJob(){
-  /* Cloning mailcow and pulling its images take minutes, so the server runs it
-     in the background and this reports on it until it finishes. */
+  /* Cloning mailcow, installing Docker and pulling several gigabytes of images
+     take minutes, so the server runs it in the background and this reports on
+     it, step by step, until it finishes. The timer is kept in one place so a
+     re-render cannot start a second poll. */
+  if(_mailJobTimer){ clearTimeout(_mailJobTimer); _mailJobTimer=null; }
   const tick=async()=>{
+    _mailJobTimer=null;
     try{
       const j=await getJSON('/api/mail/inbound-job'); if(!j) return;
-      if(j.busy){ mailFeedback('mail-inbound-feedback',true,j.action+'… '+j.seconds+'s'); setTimeout(tick,4000); return; }
+      MAIL_JOB=j;
+      if(j.busy){
+        mailFeedback('mail-inbound-feedback',true,
+          (j.action||'Working')+'… '+(j.seconds||0)+'s'+(j.step?' · '+j.step:''));
+        jobRender('mail-job-progress',j);
+        _mailJobTimer=setTimeout(tick,2000); return;
+      }
       if(j.error){ mailFeedback('mail-inbound-feedback',false,j.error); }
       else if(j.action){ mailFeedback('mail-inbound-feedback',true,j.output||'Done.'); }
+      jobRender('mail-job-progress',j);
       loadMail();
-    }catch(e){ /* the next tick may work */ }
+    }catch(e){ _mailJobTimer=setTimeout(tick,4000); }
   };
-  setTimeout(tick,1500);
+  _mailJobTimer=setTimeout(tick,1000);
 }
 async function mailSaveKey(){
   const key=($('mail-api-key').value||'').trim();
@@ -4755,8 +4826,9 @@ async function mailDeleteBox(address){
 function fillMailBoxes(){
   const sel=$('mail-box'); if(!sel) return;
   const boxes=MAIL.boxes||[]; const keep=sel.value;
-  sel.innerHTML=(boxes.length>1?'<option value="">All my addresses</option>':'')
+  sel.innerHTML=(boxes.length>1?'<option value="">All my addresses</option>':'') 
     +boxes.map(b=>`<option value="${escAttr(b.address)}">${esc(b.address)}${b.unread?' ('+b.unread+')':''}</option>`).join('');
+  sel.hidden=!boxes.length;
   if(keep&&[...sel.options].some(o=>o.value===keep)) sel.value=keep;
   const sync=$('mail-sync-btn');
   if(sync) sync.hidden=!boxes.some(b=>b.server_side);
@@ -4870,15 +4942,36 @@ async function mailSync(){
 }
 
 /* ---- writing ---- */
+function mailFromChoices(){
+  const boxes=MAIL.boxes||[];
+  if(boxes.length) return boxes;
+  /* No address assigned yet: local mail still has a sender, and the server
+     creates that mailbox the first time this account sends. */
+  return MAIL.local_sender
+    ? [{address:MAIL.local_sender, full_name:(MAIL.me||{}).full_name||'', local_only:true}]
+    : [];
+}
+function mailFromAddress(){
+  const sel=$('mail-from');
+  if(sel&&sel.value) return sel.value;
+  return ($('mail-from-row')&&$('mail-from-row').dataset.address)||'';
+}
 function mailCompose(prefill){
-  const boxes=MAIL.boxes||[]; if(!boxes.length) return;
-  const from=boxes[0];
+  const boxes=mailFromChoices(); if(!boxes.length) return;
+  const preferred=boxes.find(b=>!b.local_only)||boxes[0];
   const mine=MAIL.me||{};
-  $('mail-from-row').innerHTML=`
-    ${mailFace(from.address, from.full_name)}
-    <span><span class="mail-who-name">${esc(from.full_name||mine.full_name||MAIL.username||'')}</span><br>
-      <span class="mail-who-addr">${esc(from.address)}</span></span>`;
-  $('mail-from-row').dataset.address=from.address;
+  const options=boxes.map(b=>`<option value="${escAttr(b.address)}"${b.address===preferred.address?' selected':''}>${esc(b.address)}${b.local_only?' (local)':''}</option>`).join('');
+  const face=mailFace(preferred.address, preferred.full_name);
+  const who=preferred.local_only
+    ? `<span class="mail-who-addr">${esc(preferred.address)}</span>
+       <span class="cf-badge">local only, delivers inside this panel</span>`
+    : `<span class="mail-who-name">${esc(preferred.full_name||mine.full_name||MAIL.username||'')}</span><br>
+       <span class="mail-who-addr">${esc(preferred.address)}</span>`;
+  $('mail-from-row').innerHTML=`${face}
+    <span class="mail-from-who" id="mail-from-who">${who}</span>
+    ${boxes.length>1?`<select class="field-input mail-from-pick" id="mail-from"
+        aria-label="Send from" onchange="mailSyncFromHint()">${options}</select>`:''}`;
+  $('mail-from-row').dataset.address=preferred.address;
   $('mail-to').value=(prefill&&prefill.to)||'';
   $('mail-subject').value=(prefill&&prefill.subject)||'';
   $('mail-body').value=(prefill&&prefill.body)||'';
@@ -4886,6 +4979,19 @@ function mailCompose(prefill){
   cfShow('mail-compose-card', true);
   mailSyncRouteHint();
   $('mail-to').focus();
+}
+function mailSyncFromHint(){
+  const sel=$('mail-from'); const who=$('mail-from-who');
+  if(sel&&who){
+    const box=(MAIL.boxes||[]).find(b=>b.address===sel.value)||{};
+    who.innerHTML=box.local_only
+      ? `<span class="mail-who-addr">${esc(box.address)}</span>
+         <span class="cf-badge">local only, delivers inside this panel</span>`
+      : `<span class="mail-who-name">${esc(box.full_name||(MAIL.me||{}).full_name||MAIL.username||'')}</span><br>
+         <span class="mail-who-addr">${esc(box.address||'')}</span>`;
+    if($('mail-from-row')) $('mail-from-row').dataset.address=sel.value;
+  }
+  mailSyncRouteHint();
 }
 function mailCloseCompose(){ cfShow('mail-compose-card', false); }
 function mailReply(index){
@@ -4901,9 +5007,15 @@ function mailRoute(){
 }
 function mailSyncRouteHint(){
   const hint=$('mail-to-hint'); if(!hint) return;
-  if(mailRoute()==='internal'){
-    hint.textContent='Internal: the address has to be one on this system, and the '
-      +'message never touches the relay.';
+  const from=mailFromAddress();
+  const box=(MAIL.boxes||[]).find(b=>b.address===from)||{};
+  const local=!!box.local_only;
+  if(local||!MAIL.configured){
+    hint.textContent='Local mail: delivered inside this panel as '+from+
+      '. Type a username like bob, or a full local address. Nothing leaves this server.';
+  } else if(mailRoute()==='internal'){
+    hint.textContent='Internal: delivered inside this panel. A full address or a '
+      +'username both work, and the message never touches the relay.';
   } else if(!MAIL.outbound_ready){
     hint.textContent='External mail has no relay configured yet, so this cannot be sent.';
   } else {
@@ -4911,7 +5023,7 @@ function mailSyncRouteHint(){
   }
 }
 async function mailSend(){
-  const from=$('mail-from-row').dataset.address||'';
+  const from=mailFromAddress();
   const payload={from, to:($('mail-to').value||'').trim(),
                  subject:($('mail-subject').value||'').trim(),
                  body:$('mail-body').value||'', route:mailRoute()};

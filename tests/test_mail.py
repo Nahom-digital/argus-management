@@ -20,10 +20,15 @@ PASSWORD = "M4ilTest!pass"
 
 
 def _wipe(conn):
+    mail.ensure_schema(conn)
+    # Local addresses live under a domain that is worked out at runtime, so ask
+    # for it before the config row is dropped.
+    local = mail.local_domain(conn)
     cur = conn.cursor()
-    cur.execute("DELETE FROM mail_message WHERE from_addr LIKE %s OR to_addr LIKE %s",
-                (f"%@{DOMAIN}", f"%@{DOMAIN}"))
-    cur.execute("DELETE FROM mail_box WHERE address LIKE %s", (f"%@{DOMAIN}",))
+    for domain in {DOMAIN, local}:
+        cur.execute("DELETE FROM mail_message WHERE from_addr LIKE %s OR to_addr LIKE %s",
+                    (f"%@{domain}", f"%@{domain}"))
+        cur.execute("DELETE FROM mail_box WHERE address LIKE %s", (f"%@{domain}",))
     cur.execute("DELETE FROM mail_config")
     conn.commit()
     cur.close()
@@ -214,6 +219,18 @@ def test_the_admin_sees_every_mailbox(client, conn):
     assert body["is_admin"] is True
 
 
+def test_faces_only_describe_mailboxes_the_caller_can_read(client, conn):
+    """A display name and an avatar are somebody's details. The overview is not
+    the place to hand one account a directory of everybody else's."""
+    _setup(client, conn)
+    _as(client, ALICE)
+    faces = client.get("/api/mail/overview").json()["faces"]
+    assert set(faces) == {f"alice@{DOMAIN}"}
+    _as(client, "admin")
+    faces = client.get("/api/mail/overview").json()["faces"]
+    assert {f"alice@{DOMAIN}", f"bob@{DOMAIN}"} <= set(faces)
+
+
 # ------------------------------------------------------------------- sending
 def test_sending_from_an_address_that_is_not_yours_is_refused(client, conn):
     _setup(client, conn)
@@ -308,10 +325,90 @@ def test_both_sides_of_an_internal_message_are_stored(client, conn):
 
 
 # ------------------------------------------------------------------ mailboxes
-def test_an_address_cannot_be_created_before_the_domain(client, conn):
+def test_an_address_before_the_domain_is_created_locally(client, conn):
+    """No mail server and no domain is still an address.
+
+    It is the whole point of local mail: a panel that can deliver a message to
+    the person sitting next to you without anything being set up.
+    """
     _as(client, "admin")
-    r = client.post("/api/mail/box", json={"local_part": "sales"})
-    assert r.status_code == 400 and "domain" in r.json()["error"]
+    r = client.post("/api/mail/box", json={"local_part": "sales",
+                                            "full_name": "Sales"})
+    assert r.status_code == 200, r.text
+    assert r.json()["where"] == "local"
+    body = client.get("/api/mail/overview").json()
+    address = f"sales@{body['local_domain']}"
+    assert [b["address"] for b in body["all_boxes"]] == [address]
+    assert body["all_boxes"][0]["local_only"] is True
+    assert body["configured"] is False
+
+
+def test_staff_without_an_address_is_told_so_and_can_still_send(client, conn):
+    """The two halves of the promise: say plainly that no address is assigned,
+    and still deliver a message locally."""
+    _as(client, ALICE)
+    before = client.get("/api/mail/overview").json()
+    assert before["boxes"] == []
+    assert before["configured"] is False
+    assert before["local_sender"].endswith("@" + before["local_domain"])
+
+    # No address was ever assigned, and the recipient is a bare account name,
+    # which is what a person would type.
+    r = client.post("/api/mail/send", json={
+        "to": BOB, "route": "internal", "subject": "Local", "body": "hello"})
+    assert r.status_code == 200, r.text
+    assert r.json()["route"] == "internal"
+
+    sent = client.get("/api/mail/messages?folder=sent").json()
+    assert [m["subject"] for m in sent["messages"]] == ["Local"]
+    mine = client.get("/api/mail/overview").json()
+    assert mine["boxes"] and mine["boxes"][0]["local_only"] is True
+
+    _as(client, BOB)
+    inbox = client.get("/api/mail/messages?folder=inbox").json()
+    assert [m["subject"] for m in inbox["messages"]] == ["Local"]
+    assert client.get("/api/mail/unread").json()["unread"] == 1
+
+
+def test_a_local_address_cannot_send_outside_the_panel(client, conn):
+    """Sending from an address no receiver can look up would be forged mail."""
+    _as(client, "admin")
+    client.post("/api/mail/relay", json={"host": "smtp.example.com", "port": 587,
+                                         "user": "u", "password": "p"})
+    _as(client, ALICE)
+    first = client.post("/api/mail/send", json={
+        "to": BOB, "route": "internal", "subject": "Mine", "body": "x"})
+    assert first.status_code == 200
+    r = client.post("/api/mail/send", json={
+        "to": "stranger@example.com", "route": "external", "subject": "Out",
+        "body": "x"})
+    assert r.status_code == 400
+    assert "local address" in r.json()["error"]
+
+
+def test_a_bare_name_nobody_has_is_refused(client, conn):
+    _as(client, ALICE)
+    r = client.post("/api/mail/send", json={
+        "to": "nobody_here", "route": "internal", "subject": "x", "body": "x"})
+    assert r.status_code == 400
+    assert "nobody_here" in r.json()["error"]
+
+
+def test_local_mail_does_not_block_the_real_domain_later(client, conn):
+    """Using local mail first must not make inbound mail impossible to set up.
+
+    The old rule refused a domain change while any mailbox existed, which would
+    have turned a sensible first step into a dead end.
+    """
+    _as(client, ALICE)
+    client.post("/api/mail/send", json={"to": BOB, "route": "internal",
+                                        "subject": "x", "body": "x"})
+    _as(client, "admin")
+    r = client.post("/api/mail/domain", json={"domain": DOMAIN})
+    assert r.status_code == 200, r.text
+    body = client.get("/api/mail/overview").json()
+    assert body["configured"] is True
+    assert body["local_domain"] != DOMAIN
 
 
 def test_the_domain_cannot_be_changed_under_existing_addresses(client, conn):

@@ -2813,6 +2813,51 @@ body.mgmt-mobile .term-tabs { flex-wrap:nowrap; overflow-x:auto; scrollbar-width
   padding: 11px 13px; border-radius: 7px;
   background: var(--gray-50); border: 1px solid var(--gray-200);
 }
+.mail-from-who { display: inline-flex; flex-direction: column; gap: 2px; }
+.mail-from-pick { margin-left: auto; flex: 0 1 260px; min-width: 160px; }
+
+/* Progress for the two long jobs on this page: installing packages and
+   bringing mailcow up. Steps, a bar and the tail of the command output, so a
+   stalled install is distinguishable from a slow one. */
+.job-progress {
+  margin-top: 12px; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--gray-200); background: var(--gray-50);
+}
+.job-head {
+  display: flex; justify-content: space-between; gap: 12px;
+  font-family: var(--display); font-size: 12.5px; font-weight: 700;
+}
+.job-pct { color: var(--gray-600); font-variant-numeric: tabular-nums; }
+.job-bar {
+  height: 5px; margin: 8px 0 10px; border-radius: 999px;
+  background: var(--gray-200); overflow: hidden;
+}
+.job-bar span {
+  display: block; height: 100%; background: var(--accent);
+  transition: width .35s ease;
+}
+.job-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.job-step {
+  position: relative; padding-left: 18px; font-size: 12px; color: var(--gray-600);
+}
+.job-step::before {
+  content: ""; position: absolute; left: 2px; top: 6px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--gray-300);
+}
+.job-step.is-running { color: var(--black); font-weight: 600; }
+.job-step.is-running::before { background: var(--accent); }
+.job-step.is-done::before { background: var(--success); }
+.job-step.is-failed { color: var(--danger); }
+.job-step.is-failed::before { background: var(--danger); }
+.job-step.is-skipped { color: var(--gray-400); text-decoration: line-through; }
+.job-log {
+  margin-top: 9px; padding-top: 9px; max-height: 110px; overflow: auto;
+  border-top: 1px dashed var(--gray-200);
+}
+.job-log-line {
+  font-family: var(--mono); font-size: 11px; color: var(--gray-600);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .mail-body-input {
   font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize: vertical;
   min-height: 160px;

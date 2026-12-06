@@ -712,6 +712,23 @@ def install_cloudflared():
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
+class _EchoProgress:
+    """Print an install as it happens rather than at the end.
+
+    A command line that prints nothing for several minutes looks hung. This is
+    the same Progress contract the web job uses, written to the terminal.
+    """
+
+    def mark(self, label, state="done"):
+        if state == "running":
+            step(label)
+        elif state == "failed":
+            warn(label + " did not work")
+
+    def log(self, line):
+        print("      " + str(line)[:200])
+
+
 def install_mail_prerequisites():
     """Make inbound mail possible: mailcow needs Docker and Compose.
 
@@ -731,7 +748,7 @@ def install_mail_prerequisites():
         ok("Docker and Compose present, mailcow can be set up from the Mail tab")
         return True
     step("installing " + " and ".join(provision.COMPONENTS[c]["label"] for c in missing))
-    installed, detail = provision.ensure_all(missing)
+    installed, detail = provision.ensure_all(missing, _EchoProgress())
     for line in detail.splitlines():
         (ok if installed else warn)(line)
     if not installed:

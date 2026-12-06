@@ -9,7 +9,6 @@ import imaplib
 import os
 import re
 import socket
-import subprocess
 import threading
 import time
 from email import message_from_bytes
@@ -18,36 +17,99 @@ from email.header import decode_header, make_header
 import mail
 import provision
 
-INSTALL_DIR = "/opt/mailcow-dockerized"
+INSTALL_DIR = (os.environ.get("MAILCOW_DIR") or "/opt/mailcow-dockerized").rstrip("/")
 CONF_PATH = os.path.join(INSTALL_DIR, "mailcow.conf")
-REPO = "https://github.com/mailcow/mailcow-dockerized.git"
+REPO = os.environ.get("MAILCOW_REPO") or "https://github.com/mailcow/mailcow-dockerized.git"
 SMTP_PORT = 25
 IMAP_PORT = 993
 API_TIMEOUT = 30
-HTTP_PORT = "8081"
-HTTPS_PORT = "8443"
+# mailcow's own defaults are 80 and 443, which a server running this panel can
+# never have. These are the first choices; ports() moves up when one is taken.
+HTTP_PORT = 8081
+HTTPS_PORT = 8443
 
 _state = {"action": "", "started": 0.0, "done": True, "ok": True,
-          "output": "", "error": "", "admin_password": ""}
+          "output": "", "error": "", "thread": None}
 # What the panel has already worked out about this mailcow, so the page can
 # show real values (the API key it minted, the DKIM record mailcow generated,
 # this server's public address) instead of telling the operator to go and
 # find them. Filled in the background, read on every poll.
 _setup = {"api_key": "", "dkim": "", "public_ip": "", "domain_added": False,
-          "busy": False, "error": ""}
+          "busy": False, "error": "", "tried_at": 0.0}
 _lock = threading.Lock()
+_progress = provision.Progress()
+_ports_cache = {"http": 0, "https": 0}
+_ports_lock = threading.Lock()
 
 
 # ------------------------------------------------------------------ the host
+def _job_log(line):
+    """Only the job's own thread writes the log.
+
+    status() runs docker and ss commands on the request thread while a job is
+    in flight, and their output is not the progress of the job the page is
+    watching.
+    """
+    with _lock:
+        owner = _state.get("thread")
+        busy = not _state["done"]
+    if busy and owner and threading.get_ident() == owner:
+        _progress.log(line)
+
+
+def _mark(label, state="done"):
+    with _lock:
+        busy = not _state["done"]
+    if busy:
+        _progress.mark(label, state)
+
+
 def _run(args, timeout=120, cwd=None, env=None):
+    return provision.run_stream(args, timeout=timeout, cwd=cwd, env=env,
+                                on_line=_job_log)
+
+
+# ------------------------------------------------------------------- ports
+def _port_free(port, host="127.0.0.1"):
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
-                              cwd=cwd, env=env)
-    except subprocess.TimeoutExpired:
-        return 124, f"{args[0]} did not finish within {timeout}s."
-    except OSError as e:
-        return 126, str(e)
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+
+
+def _first_free(base, avoid=()):
+    for port in range(int(base), int(base) + 50):
+        if port in avoid:
+            continue
+        if _port_free(port):
+            return port
+    return int(base)
+
+
+def ports():
+    """(http, https) for this mailcow on this machine.
+
+    mailcow.conf is authoritative once it exists: the running stack is bound to
+    whatever it says. Before that, the panel picks the first free port from its
+    own defaults, because 8081 is a popular choice and a collision at `up`
+    time is a container that never starts.
+    """
+    with _ports_lock:
+        if _ports_cache["http"] and _ports_cache["https"]:
+            return _ports_cache["http"], _ports_cache["https"]
+        conf_http = conf_value("HTTP_PORT")
+        conf_https = conf_value("HTTPS_PORT")
+        http = int(conf_http) if conf_http.isdigit() else 0
+        https = int(conf_https) if conf_https.isdigit() else 0
+        if not http:
+            http = _first_free(HTTP_PORT, avoid=(https,))
+        if not https:
+            https = _first_free(HTTPS_PORT, avoid=(http,))
+        _ports_cache.update({"http": http, "https": https})
+        return http, https
 
 
 def docker_state():
@@ -140,10 +202,45 @@ def containers():
     if not cmd or not installed():
         return 0, 0
     rc, out = _run(cmd + ["ps", "--format", "{{.State}}"], timeout=60, cwd=INSTALL_DIR)
+    if rc == 0:
+        states = [line.strip().lower() for line in out.splitlines() if line.strip()]
+        if states:
+            return sum(1 for s in states if s.startswith("running")), len(states)
+    # Compose v1 has no --format. Ask for the container ids and inspect them,
+    # which works the same on every compose spelling and every docker version.
+    rc, out = _run(cmd + ["ps", "-q"], timeout=60, cwd=INSTALL_DIR)
     if rc != 0:
         return 0, 0
-    states = [line.strip().lower() for line in out.splitlines() if line.strip()]
-    return sum(1 for s in states if s.startswith("running")), len(states)
+    ids = [line.strip() for line in out.splitlines() if line.strip()]
+    if not ids:
+        return 0, 0
+    rc, states = _run(["docker", "inspect", "-f", "{{.State.Running}}"] + ids,
+                      timeout=60)
+    if rc != 0:
+        return 0, len(ids)
+    flags = [line.strip().lower() for line in states.splitlines() if line.strip()]
+    return sum(1 for flag in flags if flag == "true"), len(ids)
+
+
+def port_owner(port):
+    """The program holding a TCP port, or "" when it cannot be told.
+
+    Used on port 25, the one port mailcow cannot share. A server that already
+    runs postfix has a working listener that will take no mailcow mail, and
+    the page has to be able to say which program instead of only that the
+    port is busy.
+    """
+    rc, out = _run(["ss", "-ltnp"], timeout=10)
+    if rc != 0:
+        return ""
+    needle = f":{int(port)}"
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or not fields[3].endswith(needle):
+            continue
+        match = re.search(r'users:\(\("([^"]+)"', line)
+        return match.group(1) if match else "docker"
+    return ""
 
 
 def port_listening(port=SMTP_PORT, host="127.0.0.1"):
@@ -159,6 +256,7 @@ def port_listening(port=SMTP_PORT, host="127.0.0.1"):
 def status(conn=None, domain=""):
     docker_ok, docker_note = docker_state()
     running, total = containers()
+    http, https = ports()
     out = {
         "docker": docker_ok,
         "docker_note": docker_note,
@@ -170,8 +268,8 @@ def status(conn=None, domain=""):
         "containers_running": running,
         "containers_total": total,
         "smtp_listening": port_listening(SMTP_PORT),
-        "http_port": HTTP_PORT,
-        "https_port": HTTPS_PORT,
+        "http_port": http,
+        "https_port": https,
         "admin_username": "admin",
         "admin_password": conf_value("MAILCOW_PASS") or _state.get("admin_password", ""),
         "busy": not _state["done"],
@@ -179,27 +277,40 @@ def status(conn=None, domain=""):
         "last_error": _state["error"],
         "last_output": _state["output"][-1500:],
     }
-    out["ready"] = out["installed"] and out["smtp_listening"]
+    # Something else answering on 25 is not the same as mailcow receiving mail.
+    out["ready"] = bool(out["installed"] and running > 0 and out["smtp_listening"])
     # What the panel would have to install before mailcow can run, so the page
     # can offer to do it rather than print a package name at the operator.
-    out["needs"] = [c for c in ("docker", "compose") if not provision.present(c)]
-    out["can_install"] = bool(out["needs"]) and provision.escalation() is not None
+    needed = [c for c in ("docker", "compose") if not provision.present(c)]
+    if not out["cloned"] and not provision.present("git"):
+        needed.append("git")
+    out["needs"] = needed
+    out["can_install"] = bool(needed) and provision.escalation() is not None
     out["install"] = provision.job_state()
     problems = []
-    if out["needs"]:
-        labels = " and ".join(provision.COMPONENTS[c]["label"] for c in out["needs"])
+    if needed:
+        labels = ", ".join(provision.COMPONENTS[c]["label"] for c in needed)
+        verb = "are" if len(needed) > 1 else "is"
         problems.append(
-            f"{labels} is not installed yet, and mailcow needs it. The panel can "
-            "install it for you." if out["can_install"] else
-            f"{labels} is not installed, and this panel cannot install it: it is "
-            "not running as root and sudo would ask for a password.")
+            f"{labels} {verb} not installed yet, and mailcow needs "
+            f"{'them' if len(needed) > 1 else 'it'}. The panel can install "
+            "it for you." if out["can_install"] else
+            f"{labels} {verb} not installed, and this panel cannot install it: it "
+            "is not running as root and sudo would ask for a password.")
     elif not docker_ok:
         problems.append(docker_note)
     if docker_ok and out["compose"] and not out["installed"]:
         problems.append("mailcow has not been set up on this server yet.")
+    if out["installed"] and running == 0:
+        problems.append("mailcow is set up but its containers are not running.")
     if out["installed"] and not out["smtp_listening"]:
-        problems.append("mailcow is set up but nothing is listening on port 25, "
-                        "so mail cannot arrive yet.")
+        owner = port_owner(SMTP_PORT)
+        if owner and running == 0:
+            problems.append(f"Port {SMTP_PORT} is already used by {owner}, so "
+                            "mailcow could not take it.")
+        else:
+            problems.append(f"mailcow is set up but nothing is listening on port "
+                            f"{SMTP_PORT}, so mail cannot arrive yet.")
     out["problems"] = problems
     # Everything the operator would otherwise have to go and find: the login,
     # the API key the panel minted for itself, and whether the domain is
@@ -213,10 +324,10 @@ def status(conn=None, domain=""):
         # The ports the panel forces have to be in the file too, not only in
         # the environment of one `compose up`: mailcow's own scripts read the
         # file, and a file that still says 80 is a collision waiting to happen.
-        if conf_value("HTTP_PORT") != HTTP_PORT:
-            conf_set("HTTP_PORT", HTTP_PORT)
-        if conf_value("HTTPS_PORT") != HTTPS_PORT:
-            conf_set("HTTPS_PORT", HTTPS_PORT)
+        if conf_value("HTTP_PORT") != str(http):
+            conf_set("HTTP_PORT", str(http))
+        if conf_value("HTTPS_PORT") != str(https):
+            conf_set("HTTPS_PORT", str(https))
         # If the stack is running but we do not know the admin password yet
         # (install predates the panel), set one now so the page can show it.
         _ensure_admin_password()
@@ -230,27 +341,37 @@ def status(conn=None, domain=""):
 
 
 # --------------------------------------------------------- setting it up
-def _background(action, fn):
+def _background(action, fn, steps=()):
     """Run one long job and let the page poll for it.
 
     Cloning mailcow and pulling its images take minutes, which is far too long
     for a request to sit open, so this follows the same shape as the Cloudflare
-    login: start it, report progress, poll.
+    login: start it, report progress, poll. The steps are worked out before the
+    job starts so the page can show how much of the path is left, and every
+    command's output is streamed into the rolling log while it runs.
     """
     with _lock:
         if not _state["done"]:
             return False, f"Already busy with {_state['action']}."
         _state.update({"action": action, "started": time.time(), "done": False,
-                       "ok": True, "output": "", "error": ""})
+                       "ok": True, "output": "", "error": "", "thread": None})
+    _progress.reset(steps)
 
     def work():
+        with _lock:
+            _state["thread"] = threading.get_ident()
         try:
             ok, output = fn()
         except Exception as e:                       # pragma: no cover, defensive
             ok, output = False, f"{type(e).__name__}: {e}"
+        for line in str(output or "").splitlines():
+            _progress.log(line)
+        _progress.finish()
         with _lock:
-            _state.update({"done": True, "ok": ok, "output": output[-4000:],
-                           "error": "" if ok else output.strip()[-400:]})
+            _state.update({"done": True, "ok": ok,
+                           "output": "\n".join(_progress.state()["log"])[-4000:],
+                           "error": "" if ok else str(output).strip()[-400:],
+                           "thread": None})
 
     threading.Thread(target=work, daemon=True).start()
     return True, f"{action} started."
@@ -330,9 +451,16 @@ def _ensure_api_key(conn):
     return key
 
 
+def _sql_text(value):
+    """One SQL string literal. The values here are domain names that have
+    already been validated, but quoting is what makes that validation a second
+    line of defence rather than the only one."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _ensure_domain(conn, domain, key):
     """Make sure mailcow knows the domain, so mail for it is accepted."""
-    ok, out = _mysql(f"SELECT domain FROM domain WHERE domain='{domain}';")
+    ok, out = _mysql(f"SELECT domain FROM domain WHERE domain={_sql_text(domain)};")
     if ok and domain in out:
         return True
     made, _detail = _api(conn, "POST", "/add/domain", {
@@ -395,6 +523,8 @@ def provision_async(domain):
     than a page load should, and the page polls anyway, so the values appear
     on the next tick rather than holding this one open. It takes its own
     connection from the pool because it outlives the request that started it.
+    A failed attempt is retried at most once a minute, so a mailcow that is
+    still booting does not get a thread per poll.
     """
     if _setup.get("busy") or not (domain or "").strip():
         return
@@ -402,7 +532,10 @@ def provision_async(domain):
     if _setup.get("api_key") and _setup.get("dkim") and _setup.get("public_ip"):
         return
     with _lock:
+        if _setup.get("busy") or time.time() - _setup.get("tried_at", 0.0) < 60:
+            return
         _setup["busy"] = True
+        _setup["tried_at"] = time.time()
 
     def work():
         import DB
@@ -491,11 +624,14 @@ def _ensure_admin_password():
     running, _ = containers()
     if running == 0:
         return
-    # Don't hammer docker exec on every status poll if it failed before.
-    if _state.get("_pw_attempted"):
+    # Don't hammer docker exec on every status poll if it failed before. A
+    # timestamp rather than a permanent flag, because a first start may simply
+    # not have had its php-fpm container ready yet.
+    attempted = _state.get("_pw_attempted") or 0
+    if isinstance(attempted, (int, float)) and time.time() - attempted < 120:
         return
     with _lock:
-        _state["_pw_attempted"] = True
+        _state["_pw_attempted"] = time.time()
     # Existing install with no stored password: generate one and push it
     # into mailcow via its own database.
     import secrets
@@ -503,21 +639,89 @@ def _ensure_admin_password():
     if _set_admin_password(pw):
         with _lock:
             _state["admin_password"] = pw
-            _state["_pw_attempted"] = False  # allow retry on next start if needed
+            _state.pop("_pw_attempted", None)  # a success needs no retry
         _persist_admin_password(pw)
 
 
 def job_state():
+    http, https = ports()
     with _lock:
-        return {"action": _state["action"], "busy": not _state["done"],
-                "ok": _state["ok"], "error": _state["error"],
-                "output": _state["output"][-1500:],
-                "seconds": int(time.time() - _state["started"]) if _state["started"] else 0,
-                "http_port": HTTP_PORT,
-                "https_port": HTTPS_PORT,
-                "admin_username": "admin",
-                "admin_password": _state.get("admin_password", "") or conf_value("MAILCOW_PASS"),
-                }
+        state = {"action": _state["action"], "busy": not _state["done"],
+                 "ok": _state["ok"], "error": _state["error"],
+                 "output": _state["output"][-1500:],
+                 "seconds": int(time.time() - _state["started"]) if _state["started"] else 0,
+                 "http_port": http,
+                 "https_port": https,
+                 "admin_username": "admin",
+                 "admin_password": _state.get("admin_password", "") or conf_value("MAILCOW_PASS"),
+                 }
+    state.update(_progress.state())
+    return state
+
+
+UP_STEPS = ["Pull the mailcow images", "Start the containers",
+            "Wait for the mailcow web UI"]
+
+
+def _bring_up(http, https):
+    """Pull the images and start the stack. (ok, detail).
+
+    Used by both the first setup and the start button, so the two cannot drift
+    apart in what they write into mailcow.conf or how they report progress.
+    """
+    cmd = compose_cmd()
+    if not cmd:
+        return False, "Docker Compose is still not usable on this server."
+    env = dict(os.environ, HTTP_PORT=str(http), HTTPS_PORT=str(https))
+    # Port 25 is the one port mailcow cannot share with anything else. Finding
+    # that out here costs a second, instead of a multi-gigabyte pull that ends
+    # in a container that will not bind.
+    running, _total = containers()
+    if running == 0:
+        owner = port_owner(SMTP_PORT)
+        if owner and "docker" not in owner.lower():
+            _progress.log(f"port {SMTP_PORT} is held by {owner}")
+            return False, (f"Port {SMTP_PORT} is already used by {owner}, so "
+                           "mailcow could not receive mail. Stop that program "
+                           "and run the setup again.")
+    # The first start pulls several gigabytes of images, which is why this is a
+    # background job with a very long ceiling rather than a request, and why
+    # every line is streamed into the log while it runs.
+    _mark("Pull the mailcow images", "running")
+    rc, out = _run(cmd + ["pull"], timeout=5400, cwd=INSTALL_DIR, env=env)
+    if rc != 0:
+        _mark("Pull the mailcow images", "failed")
+        return False, f"could not pull the mailcow images: {out.strip()[-400:]}"
+    _mark("Pull the mailcow images", "done")
+    _mark("Start the containers", "running")
+    rc, out = _run(cmd + ["up", "-d"], timeout=3600, cwd=INSTALL_DIR, env=env)
+    if rc != 0:
+        _mark("Start the containers", "failed")
+        return False, f"the mailcow stack would not start: {out.strip()[-400:]}"
+    _mark("Start the containers", "done")
+    # mailcow needs a moment after `up` before its API answers, and the rest of
+    # setup goes through that API. Two minutes is not enough on a cold disk
+    # with a first-run database, so this waits longer and says plainly when the
+    # UI is still not answering.
+    _mark("Wait for the mailcow web UI", "running")
+    answered = False
+    for _ in range(60):
+        if port_listening(https):
+            answered = True
+            break
+        time.sleep(3)
+    _mark("Wait for the mailcow web UI", "done" if answered else "failed")
+    # Make sure we can show the admin password on the page. This runs after the
+    # wait, because php-fpm has to be up for the in-container hash to work.
+    # For fresh installs the password is set here; for existing installs, or if
+    # the conf lost it, this generates one and pushes it into mailcow.
+    with _lock:
+        _state.pop("_pw_attempted", None)  # fresh start, fresh attempt
+    _ensure_admin_password()
+    if not answered:
+        return True, ("the containers are up but the web UI is not answering "
+                      "yet. It can take a few more minutes on a first start.")
+    return True, "the mailcow stack is up"
 
 
 def prepare(domain, timezone="UTC"):
@@ -532,37 +736,63 @@ def prepare(domain, timezone="UTC"):
     host = f"mail.{domain.strip().lower()}"
 
     def work():
-        # Docker and Compose are installed here rather than demanded up front:
-        # setting mail up is the moment the operator has said they want this, and
-        # a missing package is something the panel can fix on its own.
-        ready, detail = provision.ensure_all(["docker", "compose"])
+        # Worked out before mailcow.conf exists: generate_config.sh writes
+        # 80 and 443 whatever the environment says, so the free ports have to
+        # be chosen now and written over that afterwards.
+        http, https = ports()
+        # Docker, Compose and git are installed here rather than demanded up
+        # front: setting mail up is the moment the operator has said they want
+        # this, and a missing package is something the panel can fix on its own.
+        ready, detail = provision.ensure_all(["docker", "compose", "git"], _progress)
         if not ready:
             return False, detail
         ok, note = docker_state()
         if not ok:
             return False, note
         if not cloned():
+            _mark("Download mailcow", "running")
             os.makedirs(os.path.dirname(INSTALL_DIR), exist_ok=True)
+            # A private or blocked network must fail rather than wait for a
+            # password nobody can type into a background job.
+            env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
             rc, out = _run(["git", "clone", "--depth", "1", REPO, INSTALL_DIR],
-                           timeout=900)
+                           timeout=900, env=env)
             if rc != 0:
+                _mark("Download mailcow", "failed")
                 return False, f"could not clone mailcow: {out.strip()[-400:]}"
+        _mark("Download mailcow", "done" if cloned() else "failed")
+        _mark("Write the mailcow config", "running")
         if not installed():
             env = dict(os.environ, MAILCOW_HOSTNAME=host, MAILCOW_TZ=timezone,
                        MAILCOW_BRANCH="master",
-                       HTTP_PORT=HTTP_PORT, HTTPS_PORT=HTTPS_PORT)
-            rc, out = _run(["./generate_config.sh"], timeout=300,
+                       HTTP_PORT=str(http), HTTPS_PORT=str(https))
+            rc, out = _run(["bash", "./generate_config.sh"], timeout=300,
                            cwd=INSTALL_DIR, env=env)
             if rc != 0 or not installed():
+                _mark("Write the mailcow config", "failed")
                 return False, f"generate_config.sh failed: {out.strip()[-400:]}"
         # generate_config.sh writes 80/443 whatever the environment said, so
-        # the ports the panel forces are written over it here, in the file
-        # mailcow's own scripts read.
-        conf_set("HTTP_PORT", HTTP_PORT)
-        conf_set("HTTPS_PORT", HTTPS_PORT)
-        return True, f"mailcow is set up for {host}. Start the containers next."
+        # the ports the panel picked are written over it here, in the file
+        # mailcow's own scripts read. The hostname is rewritten too: changing
+        # the mail domain with no mailboxes is allowed, and the stack has to
+        # follow it rather than keep advertising the old name.
+        conf_set("MAILCOW_HOSTNAME", host)
+        conf_set("MAILCOW_TZ", timezone)
+        conf_set("HTTP_PORT", str(http))
+        conf_set("HTTPS_PORT", str(https))
+        _mark("Write the mailcow config", "done")
+        # Carry straight on. "Set up mailcow" means a working stack, not a
+        # directory with a config in it, and the image pull is the long part
+        # the progress display exists for.
+        up_ok, up_detail = _bring_up(http, https)
+        if not up_ok:
+            return False, up_detail
+        provision_async(domain)
+        return True, f"mailcow is set up for {host}. {up_detail}"
 
-    return _background("preparing mailcow", work)
+    steps = (provision.plan(["docker", "compose", "git"])
+             + ["Download mailcow", "Write the mailcow config"] + UP_STEPS)
+    return _background("setting up mailcow", work, steps)
 
 
 def start_stack(domain=""):
@@ -570,41 +800,22 @@ def start_stack(domain=""):
         return False, "mailcow is not set up yet."
 
     def work():
-        ready, detail = provision.ensure_all(["docker", "compose"])
+        ready, detail = provision.ensure_all(["docker", "compose"], _progress)
         if not ready:
             return False, detail
-        cmd = compose_cmd()
-        if not cmd:
-            return False, "Docker Compose is still not usable on this server."
         # Written before the stack comes up, so the containers bind where the
         # panel says rather than fighting it for 80 and 443.
-        conf_set("HTTP_PORT", HTTP_PORT)
-        conf_set("HTTPS_PORT", HTTPS_PORT)
-        # The first start pulls several gigabytes of images, which is why this is
-        # a background job with a very long ceiling rather than a request.
-        rc, out = _run(cmd + ["pull"], timeout=5400, cwd=INSTALL_DIR)
-        if rc != 0:
-            return False, f"could not pull the mailcow images: {out.strip()[-400:]}"
-        rc, out = _run(cmd + ["up", "-d"], timeout=3600, cwd=INSTALL_DIR,
-                       env=dict(os.environ, HTTP_PORT=HTTP_PORT, HTTPS_PORT=HTTPS_PORT))
-        if rc != 0:
-            return False, f"the mailcow stack would not start: {out.strip()[-400:]}"
-        # Make sure we can show the admin password on the page.  For fresh
-        # installs it was set during prepare().  For existing installs, or if
-        # the conf somehow lost it, generate one and push it into mailcow.
-        with _lock:
-            _state.pop("_pw_attempted", None)  # fresh start, fresh attempt
-        _ensure_admin_password()
-        # mailcow needs a moment after `up` before its API answers, and the
-        # rest of setup goes through that API.
-        for _ in range(20):
-            if port_listening(int(HTTPS_PORT)):
-                break
-            time.sleep(3)
+        http, https = ports()
+        conf_set("HTTP_PORT", str(http))
+        conf_set("HTTPS_PORT", str(https))
+        up_ok, up_detail = _bring_up(http, https)
+        if not up_ok:
+            return False, up_detail
         provision_async(domain)
-        return True, "the mailcow stack is up"
+        return True, up_detail
 
-    return _background("starting mailcow", work)
+    return _background("starting mailcow", work,
+                       steps=provision.plan(["docker", "compose"]) + UP_STEPS)
 
 
 def stop_stack():
@@ -615,11 +826,13 @@ def stop_stack():
         return False, "mailcow is not set up yet."
 
     def work():
+        _mark("Stop the containers", "running")
         rc, out = _run(cmd + ["down"], timeout=900, cwd=INSTALL_DIR)
+        _mark("Stop the containers", "done" if rc == 0 else "failed")
         return (rc == 0), ("the mailcow stack is down" if rc == 0
                            else f"could not stop it: {out.strip()[-400:]}")
 
-    return _background("stopping mailcow", work)
+    return _background("stopping mailcow", work, steps=["Stop the containers"])
 
 
 # ------------------------------------------------------------------- its API
@@ -628,10 +841,10 @@ def _api_base():
 
     The public name is exactly what does not resolve yet: the A record the
     panel is asking the operator to create is the thing being set up. So the
-    call goes to 127.0.0.1 on the HTTPS port the panel forces, and carries
+    call goes to 127.0.0.1 on the HTTPS port this machine chose, and carries
     the hostname in the Host header, which is what mailcow's nginx routes on.
     """
-    return f"https://127.0.0.1:{HTTPS_PORT}/api/v1"
+    return f"https://127.0.0.1:{ports()[1]}/api/v1"
 
 
 def api_ready(conn):
@@ -765,12 +978,21 @@ def sync_box(conn, address, host="", limit=50):
     if not host:
         return False, "mailcow has no hostname configured yet.", 0
 
-    try:
-        import ssl
-        context = ssl._create_unverified_context()
-        client = imaplib.IMAP4_SSL(host, IMAP_PORT, ssl_context=context)
-    except Exception as e:
-        return False, f"could not reach {host}: {type(e).__name__}", 0
+    # The public name is what the mail server's certificate is for, but its A
+    # record may not resolve yet: the panel is still telling the operator to
+    # create it. A loopback attempt with the same self-signed certificate is
+    # what keeps collection working until DNS catches up.
+    import ssl
+    context = ssl._create_unverified_context()
+    client, failures = None, []
+    for candidate in (host, "127.0.0.1"):
+        try:
+            client = imaplib.IMAP4_SSL(candidate, IMAP_PORT, ssl_context=context)
+            break
+        except Exception as e:
+            failures.append(f"{candidate}: {type(e).__name__}")
+    if client is None:
+        return False, "could not reach " + ", ".join(failures)[-200:], 0
     added = 0
     try:
         client.login(address, password)

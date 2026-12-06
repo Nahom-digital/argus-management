@@ -6,6 +6,7 @@
 #
 # Mirrors the shape of the other helper modules here: its own SCHEMA tuple, plain
 # functions that take an already-open connection, no pool of its own.
+import os
 import re
 import smtplib
 import socket
@@ -26,6 +27,14 @@ BODY_MAX = 100_000
 ROUTES = ("internal", "external")
 DEFAULT_RELAY_PORT = 587
 
+# Local mail needs no mail server and no domain: an account with no address
+# still has an identity inside the panel, and every message it sends is stored
+# and delivered here rather than handed to a relay. The domain below is only a
+# last resort, since a name like argus.local cannot be routed on the internet
+# and that is exactly the promise local mail makes.
+LOCAL_DOMAIN_ENV = "ARGUS_MAIL_LOCAL_DOMAIN"
+LOCAL_DOMAIN_FALLBACK = "argus.local"
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS mail_config (
         id                  SERIAL PRIMARY KEY,
@@ -39,6 +48,7 @@ SCHEMA = (
         relay_checked_at    TIMESTAMPTZ,
         relay_check_detail  TEXT NOT NULL DEFAULT '',
         mailcow_api_key     TEXT NOT NULL DEFAULT '',
+        local_domain        VARCHAR(253) NOT NULL DEFAULT '',
         updated_by          VARCHAR(100) NOT NULL DEFAULT '',
         updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
     )""",
@@ -50,6 +60,7 @@ SCHEMA = (
         full_name    VARCHAR(160) NOT NULL DEFAULT '',
         secret       TEXT NOT NULL DEFAULT '',
         server_side  BOOLEAN NOT NULL DEFAULT FALSE,
+        local_only   BOOLEAN NOT NULL DEFAULT FALSE,
         created_by   VARCHAR(100) NOT NULL DEFAULT '',
         created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
     )""",
@@ -73,6 +84,12 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_mail_msg_unread ON mail_message(box_id) WHERE unread",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_mail_msg_uid "
     "ON mail_message(box_id, remote_uid) WHERE remote_uid <> ''",
+    # Tables made by an earlier release do not gain columns from CREATE TABLE
+    # IF NOT EXISTS, and an upgraded panel must not fail on a missing one.
+    "ALTER TABLE mail_config ADD COLUMN IF NOT EXISTS local_domain "
+    "VARCHAR(253) NOT NULL DEFAULT ''",
+    "ALTER TABLE mail_box ADD COLUMN IF NOT EXISTS local_only "
+    "BOOLEAN NOT NULL DEFAULT FALSE",
 )
 
 
@@ -125,6 +142,49 @@ def _one_line(value, limit):
 
 
 # --------------------------------------------------------------------- config
+def _suggest_local_domain():
+    """The domain local addresses live under.
+
+    The operator can name it, otherwise the machine's own name is used when it
+    is a real domain, and a name that can never be routed is the fallback. That
+    order is deliberate: local mail must not depend on anything being set up.
+    """
+    env = (os.environ.get(LOCAL_DOMAIN_ENV) or "").strip().lower()
+    if env and not domain_problem(env):
+        return env
+    host = (socket.getfqdn() or "").strip().strip(".").lower()
+    if host and not domain_problem(host):
+        return host
+    return LOCAL_DOMAIN_FALLBACK
+
+
+def local_domain(conn):
+    """The local domain, stored the first time it is asked for.
+
+    Stored rather than recomputed so a later hostname change cannot make the
+    addresses already handed out unreachable by their own sender.
+    """
+    cur = conn.cursor()
+    cur.execute("SELECT id, local_domain FROM mail_config ORDER BY id LIMIT 1")
+    row = cur.fetchone()
+    if row and (row[1] or "").strip():
+        cur.close()
+        return row[1].strip().lower()
+    value = _suggest_local_domain()
+    if row:
+        cur.execute("UPDATE mail_config SET local_domain = %s WHERE id = %s",
+                    (value, row[0]))
+        cur.close()
+        return value
+    cur.close()
+    row_id = _ensure_row(conn)
+    cur = conn.cursor()
+    cur.execute("UPDATE mail_config SET local_domain = %s WHERE id = %s",
+                (value, row_id))
+    cur.close()
+    return value
+
+
 _CONFIG_COLUMNS = ("domain", "relay_host", "relay_port", "relay_user",
                    "relay_starttls", "relay_from", "relay_checked_at",
                    "relay_check_detail")
@@ -136,6 +196,7 @@ def config(conn):
     The relay password and the mailcow API key never leave this module. What the
     interface needs is whether they are set, not what they are.
     """
+    local = local_domain(conn)
     cur = conn.cursor()
     cur.execute(f"""SELECT {', '.join(_CONFIG_COLUMNS)},
                            relay_secret <> '' AS relay_secret_set,
@@ -148,13 +209,16 @@ def config(conn):
                 "relay_user": "", "relay_starttls": True, "relay_from": "",
                 "relay_checked_at": "", "relay_check_detail": "",
                 "relay_secret_set": False, "mailcow_key_set": False,
-                "outbound_ready": False, "configured": False}
+                "outbound_ready": False, "configured": False,
+                "local_domain": local, "local_only": True}
     out = dict(zip(_CONFIG_COLUMNS, row[:len(_CONFIG_COLUMNS)]))
     out["relay_checked_at"] = str(out["relay_checked_at"] or "")[:19]
     out["relay_secret_set"] = bool(row[-2])
     out["mailcow_key_set"] = bool(row[-1])
     out["outbound_ready"] = bool(out["relay_host"])
     out["configured"] = bool(out["domain"])
+    out["local_domain"] = local
+    out["local_only"] = not bool(out["domain"])
     return out
 
 
@@ -183,7 +247,8 @@ def set_domain(conn, domain, actor=""):
         return False, problem
     domain = domain.strip().lower()
     current = config(conn)
-    if current["domain"] and current["domain"] != domain and count_boxes(conn):
+    if current["domain"] and current["domain"] != domain \
+            and count_boxes(conn, current["domain"]):
         return False, (f"This system already sends as {current['domain']} and has "
                        "mailboxes under it. Delete those first if the domain "
                        "really has to change.")
@@ -266,9 +331,13 @@ def mailcow_key(conn):
 
 
 # ------------------------------------------------------------------ mailboxes
-def count_boxes(conn):
+def count_boxes(conn, domain=""):
     cur = conn.cursor()
-    cur.execute("SELECT COUNT(*) FROM mail_box")
+    if domain:
+        cur.execute("SELECT COUNT(*) FROM mail_box WHERE address LIKE %s",
+                    (f"%@{domain}",))
+    else:
+        cur.execute("SELECT COUNT(*) FROM mail_box")
     total = cur.fetchone()[0]
     cur.close()
     return total
@@ -277,57 +346,143 @@ def count_boxes(conn):
 def boxes(conn, owner=None):
     """Every mailbox, or only the ones belonging to one panel account."""
     cur = conn.cursor()
+    columns = """b.id, b.address, b.local_part, b.owner, b.full_name,
+                 b.server_side, b.created_by, b.created_at, b.local_only,
+                 (SELECT COUNT(*) FROM mail_message m
+                   WHERE m.box_id = b.id AND m.unread
+                     AND m.direction = 'in')"""
     if owner is None:
-        cur.execute("""SELECT b.id, b.address, b.local_part, b.owner, b.full_name,
-                              b.server_side, b.created_by, b.created_at,
-                              (SELECT COUNT(*) FROM mail_message m
-                                WHERE m.box_id = b.id AND m.unread
-                                  AND m.direction = 'in')
-                       FROM mail_box b ORDER BY b.address""")
+        cur.execute(f"SELECT {columns} FROM mail_box b ORDER BY b.address")
     else:
-        cur.execute("""SELECT b.id, b.address, b.local_part, b.owner, b.full_name,
-                              b.server_side, b.created_by, b.created_at,
-                              (SELECT COUNT(*) FROM mail_message m
-                                WHERE m.box_id = b.id AND m.unread
-                                  AND m.direction = 'in')
-                       FROM mail_box b WHERE b.owner = %s ORDER BY b.address""",
-                    (owner,))
+        cur.execute(f"SELECT {columns} FROM mail_box b WHERE b.owner = %s "
+                    "ORDER BY b.address", (owner,))
     rows = [{"id": r[0], "address": r[1], "local_part": r[2], "owner": r[3],
              "full_name": r[4], "server_side": r[5], "created_by": r[6],
-             "created_at": str(r[7])[:19], "unread": r[8]}
+             "created_at": str(r[7])[:19], "local_only": bool(r[8]),
+             "unread": r[9]}
             for r in cur.fetchall()]
     cur.close()
     return rows
 
 
+def local_part_for(name):
+    """A panel account name turned into something that is a local part.
+
+    Account names are usernames, not mail addresses: they can hold characters
+    an address cannot. Anything outside the allowed set becomes a dot, and the
+    result is cut to length without leaving a dot at either end.
+    """
+    base = re.sub(r"[^a-z0-9._+-]+", ".", str(name or "").strip().lower())
+    base = base.strip("._+-")[:64].strip("._+-")
+    while ".." in base:
+        base = base.replace("..", ".")
+    return base or "user"
+
+
 def create_box(conn, local_part, owner="", full_name="", actor="", secret="",
-               server_side=False):
-    """Add an address under the configured domain and hand it to somebody.
+               server_side=False, local_only=None):
+    """Add an address and hand it to somebody.
 
     owner is a panel username, or "" for an address only the admin can read.
+    With no mail domain configured the address is created under the local
+    domain instead, marked local_only, and delivers inside this panel only.
     """
     cfg = config(conn)
-    if not cfg["domain"]:
+    if local_only is None:
+        local_only = not bool(cfg["domain"])
+    domain = cfg["local_domain"] if local_only else cfg["domain"]
+    if not domain:
         return False, "Configure the mail domain first.", None
     problem = local_part_problem(local_part)
     if problem:
         return False, problem, None
     local_part = local_part.strip().lower()
-    address = f"{local_part}@{cfg['domain']}"
+    address = f"{local_part}@{domain}"
     cur = conn.cursor()
     cur.execute("SELECT id FROM mail_box WHERE address = %s", (address,))
     if cur.fetchone():
         cur.close()
         return False, f"{address} already exists.", None
     cur.execute("""INSERT INTO mail_box (address, local_part, owner, full_name,
-                                         secret, server_side, created_by)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                         secret, server_side, local_only, created_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                 (address, local_part, (owner or "")[:100],
                  _one_line(full_name, 160), vault.encrypt(secret) if secret else "",
-                 bool(server_side), actor[:100]))
+                 bool(server_side), bool(local_only), actor[:100]))
     box_id = cur.fetchone()[0]
     cur.close()
-    return True, f"{address} created.", box_id
+    note = " It only delivers inside this panel." if local_only else ""
+    return True, f"{address} created.{note}", box_id
+
+
+def _account_box(conn, username, create=True):
+    """The mailbox belonging to a panel account, made on demand.
+
+    Creating one is what lets a staff member with no address assigned yet send
+    and receive local mail. It is always under the local domain, because an
+    address the mail server does not know about must not look like one it does.
+    """
+    try:
+        import panel_users
+        user = panel_users.get_user(conn, username)
+    except Exception:                            # pragma: no cover, defensive
+        return None
+    if not user:
+        return None
+    if create:
+        return ensure_box(conn, username, user.get("full_name") or "")
+    owned = boxes(conn, owner=username)
+    return owned[0] if owned else None
+
+
+def ensure_box(conn, username, full_name=""):
+    """The address a panel account sends from when it has none. Or None."""
+    username = (username or "").strip()
+    if not username:
+        return None
+    owned = boxes(conn, owner=username)
+    if owned:
+        return owned[0]
+    cfg = config(conn)
+    base = local_part_for(username)
+    candidate, number = base, 1
+    while _box_by_address(conn, f"{candidate}@{cfg['local_domain']}"):
+        number += 1
+        candidate = (f"{base}{number}"[:64]).strip("._+-") or f"user{number}"
+    ok, _message, _box_id = create_box(conn, candidate, owner=username,
+                                       full_name=full_name, actor="local mail",
+                                       local_only=True)
+    if not ok:
+        return None
+    return _box_by_address(conn, f"{candidate}@{cfg['local_domain']}")
+
+
+def recipient_box(conn, to_addr, create=True):
+    """The mailbox an internal message is addressed to, or None.
+
+    A bare name is understood: "bob" means the address bob holds if there is
+    one, and otherwise bob@<local domain> when bob is an account here. That is
+    what makes local mail usable without anybody configuring anything.
+    """
+    raw = (to_addr or "").strip().lower()
+    if not raw:
+        return None
+    cfg = config(conn)
+    if "@" not in raw:
+        for domain in (cfg["domain"], cfg["local_domain"]):
+            if not domain:
+                continue
+            box = _box_by_address(conn, f"{raw}@{domain}")
+            if box:
+                return box
+        return _account_box(conn, raw, create)
+    box = _box_by_address(conn, raw)
+    if box:
+        return box
+    local_part, _, domain = raw.partition("@")
+    if cfg["local_domain"] and domain == cfg["local_domain"]:
+        return _account_box(conn, local_part, create)
+    return None
 
 
 def assign_box(conn, address, owner):
@@ -377,13 +532,15 @@ def visible_boxes(conn, username, is_admin):
 
 def _box_by_address(conn, address):
     cur = conn.cursor()
-    cur.execute("""SELECT id, address, owner, full_name FROM mail_box
-                   WHERE address = %s""", ((address or "").strip().lower(),))
+    cur.execute("""SELECT id, address, owner, full_name, local_only
+                   FROM mail_box WHERE address = %s""",
+                ((address or "").strip().lower(),))
     row = cur.fetchone()
     cur.close()
     if not row:
         return None
-    return {"id": row[0], "address": row[1], "owner": row[2], "full_name": row[3]}
+    return {"id": row[0], "address": row[1], "owner": row[2],
+            "full_name": row[3], "local_only": bool(row[4])}
 
 
 # ------------------------------------------------------------------- messages
@@ -495,20 +652,29 @@ def send(conn, from_address, to_addr, subject, body, route, actor="",
     sender = _box_by_address(conn, from_address)
     if not sender:
         return False, "That is not one of your addresses.", ""
-    problem = address_problem(to_addr)
-    if problem:
-        return False, problem, ""
-    to_addr = _one_line(to_addr, 320).lower()
+    raw = (to_addr or "").strip()
+    if not raw:
+        return False, "A recipient is required.", ""
+    # "Bob <bob@example.com>" is what a reply or a pasted address often looks
+    # like. The mailbox is the part inside the angle brackets.
+    _label, parsed = parseaddr(raw)
+    if parsed:
+        raw = parsed.strip()
     subject = _one_line(subject, SUBJECT_MAX)
     body = (body or "")[:BODY_MAX]
     display = _one_line(from_name or sender["full_name"] or "", 160)
-    recipient = _box_by_address(conn, to_addr)
+    cfg = config(conn)
 
     if route == "internal":
+        recipient = recipient_box(conn, raw)
         if not recipient:
-            return False, (f"{to_addr} is not a mailbox on this system, so it "
+            if "@" not in raw:
+                return False, (f"There is nobody here called {raw}. Type a name "
+                               "of an account on this panel, or a full address."), ""
+            return False, (f"{raw} is not a mailbox on this system, so it "
                            "cannot be delivered internally. Send it externally "
                            "instead."), ""
+        to_addr = recipient["address"]
         deliver_inbound(conn, recipient["id"], sender["address"], display,
                         to_addr, subject, body, route="internal")
         _record(conn, sender["id"], "out", "internal", sender["address"], display,
@@ -516,10 +682,17 @@ def send(conn, from_address, to_addr, subject, body, route, actor="",
                 unread=False)
         return True, f"Delivered to {to_addr} without leaving this system.", "internal"
 
-    cfg = config(conn)
+    problem = address_problem(raw)
+    if problem:
+        return False, problem, ""
+    to_addr = _one_line(raw, 320).lower()
+    if sender.get("local_only"):
+        return False, ("This is a local address, so it can only send mail inside "
+                       "this panel. Ask an admin for an address on the mail "
+                       "domain to send outside."), ""
     if not cfg["relay_host"]:
         return False, ("External mail has no relay configured yet, so it cannot "
-                       "be sent. An admin can set one up under Outbound mail."), ""
+                       "be sent. It can still be delivered internally."), ""
     ok, detail = _relay_send(conn, cfg, sender["address"], display, to_addr,
                              subject, body)
     _record(conn, sender["id"], "out", "external", sender["address"], display,

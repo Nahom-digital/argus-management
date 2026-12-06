@@ -1819,8 +1819,8 @@ _PANES_TEMPLATE = """
             relay. External mail is handed to the relay and leaves the building.
           </div>
           <div class="grant-seg-group" id="mail-route-group">
-            <label class="grant-seg"><input type="radio" name="mail-route" value="internal" checked>Internal</label>
-            <label class="grant-seg"><input type="radio" name="mail-route" value="external">External</label>
+            <label class="grant-seg"><input type="radio" name="mail-route" value="internal" checked onchange="mailSyncRouteHint()">Internal</label>
+            <label class="grant-seg"><input type="radio" name="mail-route" value="external" onchange="mailSyncRouteHint()">External</label>
           </div>
         </div>
         <div class="field-group" style="margin-top:16px;">
@@ -6070,7 +6070,7 @@ def _mail_work(fn, *args, **kwargs):
 def _mail_identity(perms):
     return perms.get("username") or "", perms.get("role") == "admin"
 
-def _mail_faces(conn):
+def _mail_faces(conn, boxes=None):
     """Which addresses on this system have a face, and what to write when they
     do not.
 
@@ -6078,10 +6078,13 @@ def _mail_faces(conn):
     account, that account may have a picture, and a message from that address
     should show it. Mail from outside has no account and so gets initials, which
     is the honest answer, not a missing image.
+
+    Only the boxes the caller may read are described, so a staff account is not
+    handed the display names and pictures of everybody else's addresses.
     """
     people = identity.everyone(conn)
     out = {}
-    for box in mail.boxes(conn):
+    for box in (mail.boxes(conn) if boxes is None else boxes):
         owner = box["owner"]
         who = people.get(owner, {}) if owner else {}
         name = box["full_name"] or who.get("full_name") or box["local_part"]
@@ -6140,15 +6143,23 @@ def _bimi_state(conn, username, domain, public_origin=""):
 def _mail_overview(conn, username, is_admin, public_origin=""):
     cfg = mail.config(conn)
     mine = mail.visible_boxes(conn, username, is_admin)
+    # A real address is the better default to write from, but a local one is
+    # still an address: it delivers inside the panel with no mail server at all.
+    preferred = (next((b["address"] for b in mine if not b["local_only"]), "")
+                 or (mine[0]["address"] if mine else ""))
     out = {
         "configured": cfg["configured"],
         "domain": cfg["domain"],
+        "local_domain": cfg["local_domain"],
+        "local_only": cfg["local_only"],
+        "local_sender": (preferred or
+                         f"{mail.local_part_for(username)}@{cfg['local_domain']}"),
         "is_admin": is_admin,
         "username": username,
         "boxes": mine,
         "unread": mail.unread_count(conn, [b["id"] for b in mine]),
         "outbound_ready": cfg["outbound_ready"],
-        "faces": _mail_faces(conn),
+        "faces": _mail_faces(conn, mine),
         "me": identity.get(conn, username),
     }
     if is_admin:
@@ -6246,15 +6257,29 @@ async def api_mail_send(request: Request):
 
     def work(conn):
         mine = mail.visible_boxes(conn, username, is_admin)
-        if from_address not in {b["address"] for b in mine}:
+        address = from_address
+        if address and address not in {b["address"] for b in mine}:
             return False, "That is not one of your addresses.", ""
+        if not address:
+            # No address assigned is not a reason to stop: local mail works, so
+            # the account gets one under the local domain the first time it
+            # sends. It is never presented as a real address on the mail domain.
+            if mine:
+                address = mine[0]["address"]
+            else:
+                box = mail.ensure_box(conn, username,
+                                      identity.display_name(conn, username))
+                if not box:
+                    return False, ("This account has no address, and a local one "
+                                   "could not be created for it."), ""
+                address = box["address"]
         # A named address speaks for itself: mail from sales@ says "Sales Desk",
         # not the name of whoever happens to be holding it. An address with no
         # name of its own borrows the name of the person sending from it.
         display = (next((b["full_name"] for b in mine
-                         if b["address"] == from_address), "")
+                         if b["address"] == address), "")
                    or identity.display_name(conn, username))
-        return mail.send(conn, from_address, body.get("to") or "",
+        return mail.send(conn, address, body.get("to") or "",
                          body.get("subject") or "", body.get("body") or "",
                          route, actor=username, from_name=display)
 
@@ -6321,8 +6346,13 @@ async def api_mail_relay_check(request: Request):
 
 @app.post("/api/mail/box")
 async def api_mail_box_create(request: Request):
-    """Create an address under the configured domain, and create it at mailcow too
-    when mailcow is reachable, so the same address exists in both places."""
+    """Create an address and hand it to somebody.
+
+    With a mail domain configured, the address is created at mailcow too when
+    mailcow is reachable, so the same address exists in both places. Without
+    one it is a local address: it delivers inside this panel and needs no mail
+    server at all.
+    """
     if not _authed(request):
         return _need_auth()
     perms, denied = await _require(request, _is_admin)
@@ -6333,14 +6363,18 @@ async def api_mail_box_create(request: Request):
     owner = (body.get("owner") or "").strip()
     full_name = body.get("full_name") or ""
     actor = _admin_name(request)
+    problem = mail.local_part_problem(local_part)
+    if problem:
+        return JSONResponse(status_code=400, content={"error": problem})
 
     def work(conn):
         cfg = mail.config(conn)
-        if not cfg["domain"]:
-            return False, "Configure the mail domain first.", ""
-        secret = secrets.token_urlsafe(18)
+        # Without a mail domain the address is local: it delivers inside the
+        # panel and nothing pretends it can receive from the internet.
+        local_only = not cfg["configured"]
+        secret = "" if local_only else secrets.token_urlsafe(18)
         server_side, note = False, ""
-        if mailcow.api_ready(conn):
+        if not local_only and mailcow.api_ready(conn):
             made, detail = mailcow.add_mailbox(conn, local_part, cfg["domain"],
                                                secret, full_name)
             server_side = bool(made)
@@ -6348,8 +6382,10 @@ async def api_mail_box_create(request: Request):
                 note = f" mailcow would not create it: {detail}"
         ok, message, _box_id = mail.create_box(conn, local_part, owner, full_name,
                                                actor, secret=secret,
-                                               server_side=server_side)
-        return ok, message + note, ("server" if server_side else "panel")
+                                               server_side=server_side,
+                                               local_only=local_only)
+        return ok, message + note, ("server" if server_side
+                                    else "local" if local_only else "panel")
 
     ok, message, where = await DB.run(_mail_work(work))
     write_log("ACTION" if ok else "WARN", "MAIL", "Mailbox created", actor=actor,

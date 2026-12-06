@@ -113,3 +113,87 @@ def test_mail_offers_to_install_rather_than_naming_a_package():
     assert "needs" in status and "can_install" in status
     for problem in status["problems"]:
         assert "docker-compose-plugin" not in problem
+
+
+# --- progress ---------------------------------------------------------------- #
+
+def test_a_job_reports_steps_percentage_and_log_while_it_runs():
+    """The page can only show progress if the worker leaves a trail.
+
+    A fake component is used so this exercises the same code path as a real
+    install without touching a package manager.
+    """
+    import time
+    saved_components = dict(provision.COMPONENTS)
+    saved_install = provision._install_packages
+
+    def fake_install(packages, report=None):
+        if report:
+            report("Reading package lists")
+            report("E: unable to locate package " + packages[0])
+        return 1, "E: unable to locate package " + packages[0]
+
+    provision.COMPONENTS["faketool"] = {
+        "label": "Fake Tool",
+        "why": "test",
+        "packages": (("fake-package",),),
+        "check": lambda: False,
+        "services": (),
+    }
+    provision._install_packages = fake_install
+    try:
+        started, message = provision.install_async(["faketool"])
+        assert started is True
+        assert "Fake Tool" in message
+        state = provision.job_state()
+        for _ in range(300):
+            state = provision.job_state()
+            if not state["busy"]:
+                break
+            time.sleep(0.02)
+        assert state["busy"] is False
+        assert state["ok"] is False
+        assert [s["label"] for s in state["steps"]][:2] == [
+            "Check Fake Tool", "Install Fake Tool"]
+        assert any(s["state"] == "failed" for s in state["steps"])
+        assert 0 <= state["percent"] <= 100
+        assert any("Reading package lists" in line for line in state["log"])
+    finally:
+        provision._install_packages = saved_install
+        provision.COMPONENTS.clear()
+        provision.COMPONENTS.update(saved_components)
+
+
+def test_a_step_that_is_not_needed_is_skipped_not_left_pending():
+    """A percentage that never reaches the end reads as a hung job."""
+    progress = provision.Progress(["Check Docker", "Install Docker", "Start Docker"])
+    progress.mark("Check Docker", "done")
+    progress.mark("Install Docker", "skipped")
+    progress.mark("Start Docker", "done")
+    progress.finish()
+    state = progress.state()
+    assert state["percent"] == 100
+    assert [s["state"] for s in state["steps"]] == ["done", "skipped", "done"]
+
+
+def test_the_mailcow_job_has_the_same_progress_shape():
+    import mailcow
+    state = mailcow.job_state()
+    for key in ("steps", "percent", "log", "step"):
+        assert key in state
+
+
+def test_mailcow_picks_a_port_that_is_free_and_never_the_same_one_twice():
+    import socket
+    import mailcow
+    http, https = mailcow.ports()
+    assert isinstance(http, int) and isinstance(https, int)
+    assert http != https
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    taken = sock.getsockname()[1]
+    try:
+        assert mailcow._first_free(taken) != taken
+    finally:
+        sock.close()
